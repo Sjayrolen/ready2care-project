@@ -1,0 +1,26 @@
+{
+	"name": "locus-api",
+	"private": true,
+	"version": "0.0.0",
+	"type": "module",
+	"scripts": {
+		"build": "npx tsc",
+		"start": "node dist/server.js",
+		"dev": "node_modules/.bin/tsx src/server.ts"
+	},
+	"dependencies": {
+		"@types/bcryptjs": "^2.4.6",
+		"@types/cors": "^2.8.17",
+		"@types/express": "^5.0.3",
+		"@types/express-session": "^1.18.1",
+		"@types/node": "^22.15.0",
+		"bcryptjs": "^2.4.3",
+		"cors": "^2.8.5",
+		"express": "^5.1.0",
+		"express-rate-limit": "^7.5.0",
+		"express-session": "^1.18.1",
+		"helmet": "^8.0.0",
+		"tsx": "^4.19.4",
+		"typescript": "^5.8.3"
+	}
+}

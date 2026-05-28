@@ -1,0 +1,222 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = "file:../data/app.db"
+}
+
+// ── Core identity ─────────────────────────────────────────────────────────────
+
+model User {
+  id                   Int      @id @default(autoincrement())
+  email                String   @unique
+  passwordHash         String   @map("password_hash")
+  role                 String   @default("CAREGIVER")
+  subscriptionStatus   String   @default("FREE") @map("subscription_status")
+  stripeCustomerId     String?            @map("stripe_customer_id")
+  stripeSubscriptionId String?            @map("stripe_subscription_id")
+  createdAt            DateTime           @default(now()) @map("created_at")
+  updatedAt            DateTime           @updatedAt @map("updated_at")
+  lastLogin            DateTime?          @map("last_login")
+
+  careRecipients    CareRecipient[]
+  medications       Medication[]
+  appointments      Appointment[]
+  journalEntries    JournalEntry[]
+  emergencyContacts EmergencyContact[]
+  forumPosts        ForumPost[]
+  forumReplies      ForumReply[]
+  selfCareCheckins  SelfCareCheckin[]
+  articleViews      ArticleView[]
+  localSearches     LocalSearch[]
+  auditLogs         AuditLog[]
+
+  @@map("users")
+}
+
+// ── Care planning ─────────────────────────────────────────────────────────────
+
+model CareRecipient {
+  id          Int       @id @default(autoincrement())
+  userId      Int       @map("user_id")
+  name        String
+  dateOfBirth DateTime? @map("date_of_birth")
+  conditions  String    @default("[]")
+  notes       String?
+  createdAt   DateTime  @default(now()) @map("created_at")
+  updatedAt   DateTime  @updatedAt @map("updated_at")
+  archived    Boolean   @default(false)
+  archivedAt  DateTime? @map("archived_at")
+
+  user              User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  medications       Medication[]
+  appointments      Appointment[]
+  journalEntries    JournalEntry[]
+  emergencyContacts EmergencyContact[]
+
+  @@map("care_recipients")
+}
+
+model Medication {
+  id              Int       @id @default(autoincrement())
+  userId          Int       @map("user_id")
+  careRecipientId Int       @map("care_recipient_id")
+  name            String
+  dosage          String?
+  frequency       String?
+  startDate       DateTime? @map("start_date")
+  endDate         DateTime? @map("end_date")
+  refillDate      DateTime? @map("refill_date")
+  notes           String?
+  takenToday      Boolean   @default(false) @map("taken_today")
+  takenDate       String?   @map("taken_date")
+  createdAt       DateTime  @default(now()) @map("created_at")
+  updatedAt       DateTime  @updatedAt @map("updated_at")
+
+  user          User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  careRecipient CareRecipient @relation(fields: [careRecipientId], references: [id], onDelete: Cascade)
+
+  @@map("medications")
+}
+
+model Appointment {
+  id              Int      @id @default(autoincrement())
+  userId          Int      @map("user_id")
+  careRecipientId Int      @map("care_recipient_id")
+  title           String
+  description     String?
+  scheduledAt     DateTime @map("scheduled_at")
+  location        String?
+  provider        String?
+  notes           String?
+  createdAt       DateTime @default(now()) @map("created_at")
+  updatedAt       DateTime @updatedAt @map("updated_at")
+
+  user          User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  careRecipient CareRecipient @relation(fields: [careRecipientId], references: [id], onDelete: Cascade)
+
+  @@map("appointments")
+}
+
+// content is AES-256-CBC encrypted at rest before storage — never store plaintext
+model JournalEntry {
+  id              Int      @id @default(autoincrement())
+  userId          Int      @map("user_id")
+  careRecipientId Int      @map("care_recipient_id")
+  content         String?
+  mood            String?
+  createdAt       DateTime @default(now()) @map("created_at")
+  updatedAt       DateTime @updatedAt @map("updated_at")
+
+  user          User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  careRecipient CareRecipient @relation(fields: [careRecipientId], references: [id], onDelete: Cascade)
+
+  @@map("journal_entries")
+}
+
+model EmergencyContact {
+  id              Int      @id @default(autoincrement())
+  userId          Int      @map("user_id")
+  careRecipientId Int      @map("care_recipient_id")
+  name            String
+  relationship    String?
+  phone           String?
+  email           String?
+  isPrimary       Boolean  @default(false) @map("is_primary")
+  createdAt       DateTime @default(now()) @map("created_at")
+  updatedAt       DateTime @updatedAt @map("updated_at")
+
+  user          User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  careRecipient CareRecipient @relation(fields: [careRecipientId], references: [id], onDelete: Cascade)
+
+  @@map("emergency_contacts")
+}
+
+// ── HIPAA audit trail ─────────────────────────────────────────────────────────
+// Every data access and mutation is logged for compliance.
+
+model AuditLog {
+  id         Int      @id @default(autoincrement())
+  userId     Int?     @map("user_id")
+  action     String
+  resource   String?
+  resourceId String?  @map("resource_id")
+  ipAddress  String?  @map("ip_address")
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  user User? @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@map("audit_log")
+}
+
+// ── Community & self-care ─────────────────────────────────────────────────────
+
+model ForumPost {
+  id        Int        @id @default(autoincrement())
+  userId    Int        @map("user_id")
+  category  String
+  title     String
+  content   String
+  createdAt DateTime   @default(now()) @map("created_at")
+  updatedAt DateTime   @updatedAt @map("updated_at")
+
+  user    User         @relation(fields: [userId], references: [id])
+  replies ForumReply[]
+
+  @@map("forum_posts")
+}
+
+model ForumReply {
+  id        Int      @id @default(autoincrement())
+  postId    Int      @map("post_id")
+  userId    Int      @map("user_id")
+  content   String
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  post ForumPost @relation(fields: [postId], references: [id], onDelete: Cascade)
+  user User      @relation(fields: [userId], references: [id])
+
+  @@map("forum_replies")
+}
+
+model SelfCareCheckin {
+  id           Int      @id @default(autoincrement())
+  userId       Int      @map("user_id")
+  sleepHours   Float?   @map("sleep_hours")
+  stressLevel  Int?     @map("stress_level")
+  selfCareNote String?  @map("self_care_note")
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id])
+
+  @@map("self_care_checkins")
+}
+
+// ── Rate-limiting / usage tracking ───────────────────────────────────────────
+
+model ArticleView {
+  id        Int      @id @default(autoincrement())
+  userId    Int      @map("user_id")
+  articleId String   @map("article_id")
+  viewDate  String   @map("view_date")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id])
+
+  @@unique([userId, articleId, viewDate])
+  @@map("article_views")
+}
+
+model LocalSearch {
+  id          Int      @id @default(autoincrement())
+  userId      Int      @map("user_id")
+  searchMonth String   @map("search_month")
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id])
+
+  @@map("local_searches")
+}
