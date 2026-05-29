@@ -175,6 +175,13 @@ try {
       search_month TEXT NOT NULL,
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
+    CREATE TABLE IF NOT EXISTS refresh_tokens (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL,
+      token_hash TEXT NOT NULL,
+      expires_at INTEGER NOT NULL,
+      created_at INTEGER DEFAULT (unixepoch())
+    );
   `);
   console.log('Schema ready');
 } catch (err) {
@@ -420,6 +427,13 @@ function seedDatabase() {
 }
 
 // ── Rate limiters ─────────────────────────────────────────────────────────────
+const generalLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 100,
+  standardHeaders: true,
+  legacyHeaders: false,
+});
+
 const authRateLimit = rateLimit({
   windowMs: 15 * 60 * 1000,
   max: 10,
@@ -432,18 +446,33 @@ const authRateLimit = rateLimit({
 const app = express();
 
 const isDev = process.env.NODE_ENV !== 'production';
-app.use(helmet());
+app.use(helmet({
+  contentSecurityPolicy: {
+    directives: {
+      defaultSrc: ["'self'"],
+      scriptSrc: ["'self'", "https://api.locusfounder.com"],
+      styleSrc: ["'self'", "'unsafe-inline'", "https://fonts.googleapis.com"],
+      imgSrc: ["'self'", "data:", "https:"],
+      connectSrc: ["'self'", "https://app.posthog.com"],
+      fontSrc: ["'self'", "https://fonts.gstatic.com"],
+      objectSrc: ["'none'"],
+      frameAncestors: ["'none'"],
+    }
+  },
+  crossOriginEmbedderPolicy: false,
+}));
 app.use(cors({
   origin: isDev ? ['http://localhost:3000', 'http://localhost:5173', 'http://localhost:4173'] : false,
   credentials: true,
 }));
 app.use(express.json({ limit: '5mb' }));
+app.use('/api/', generalLimiter);
 app.use(session({
   secret: SESSION_SECRET,
   resave: false,
   saveUninitialized: false,
   rolling: true,
-  cookie: { httpOnly: true, secure: process.env.NODE_ENV === 'production', sameSite: 'lax', maxAge: 30 * 60 * 1000 },
+  cookie: { httpOnly: true, secure: process.env.NODE_ENV === 'production', sameSite: 'strict', maxAge: 24 * 60 * 60 * 1000 },
 }));
 
 // Audit middleware
