@@ -4,6 +4,7 @@ process.on('unhandledRejection', (reason) => { console.error('UNHANDLED REJECTIO
 
 import express, { Request, Response, NextFunction } from 'express';
 import session from 'express-session';
+import cookieParser from 'cookie-parser';
 import cors from 'cors';
 import helmet from 'helmet';
 import { rateLimit } from 'express-rate-limit';
@@ -245,6 +246,14 @@ function audit(userId: number | undefined, action: string, resource: string, ip:
 // ── Row type aliases ──────────────────────────────────────────────────────────
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Row = Record<string, any>;
+
+// ── sanitizeUser — strip credential fields before any response ────────────────
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function sanitizeUser(user: any) {
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars
+  const { password, password_hash, ...safe } = user;
+  return safe;
+}
 
 // ── Response formatters ───────────────────────────────────────────────────────
 function fmtUser(u: Row) {
@@ -494,6 +503,7 @@ app.use(cors({
   credentials: true,
 }));
 app.use(express.json({ limit: '5mb' }));
+app.use(cookieParser());
 app.use('/api/', generalLimiter);
 app.use(session({
   secret: SESSION_SECRET,
@@ -530,6 +540,27 @@ function userOwnsRecipient(userId: number, recipientId: number): boolean {
   return !!r;
 }
 
+// ── Refresh token helpers ─────────────────────────────────────────────────────
+function hashToken(token: string): string {
+  return crypto.createHash('sha256').update(token).digest('hex');
+}
+
+function issueRefreshToken(userId: number, res: Response): void {
+  const token = crypto.randomBytes(32).toString('hex');
+  const tokenHash = hashToken(token);
+  try {
+    db.prepare('INSERT INTO refresh_tokens (user_id, token_hash, expires_at) VALUES (?, ?, unixepoch() + 604800)').run(userId, tokenHash);
+  } catch (err) {
+    console.error('Failed to store refresh token:', err);
+  }
+  res.cookie('refreshToken', token, {
+    httpOnly: true,
+    secure: process.env.NODE_ENV === 'production',
+    sameSite: 'strict',
+    maxAge: 7 * 24 * 60 * 60 * 1000,
+  });
+}
+
 // ── Auth routes ───────────────────────────────────────────────────────────────
 app.post('/api/auth/signup', authRateLimit, async (req: Request, res: Response): Promise<void> => {
   try {
@@ -544,8 +575,9 @@ app.post('/api/auth/signup', authRateLimit, async (req: Request, res: Response):
     req.session.userId = user.id;
     req.session.userEmail = user.email;
     req.session.role = 'caregiver';
+    issueRefreshToken(user.id, res);
     audit(user.id, 'signup', 'users', req.ip || 'unknown');
-    res.json({ user: fmtUser(user) });
+    res.json({ user: fmtUser(sanitizeUser(user)) });
   } catch (err) { console.error('signup error:', err); res.status(500).json({ error: 'Internal server error' }); }
 });
 
@@ -562,12 +594,27 @@ app.post('/api/auth/login', authRateLimit, async (req: Request, res: Response): 
     req.session.userId = user.id;
     req.session.userEmail = user.email;
     req.session.role = role;
+    issueRefreshToken(user.id, res);
     audit(user.id, 'login', 'sessions', req.ip || 'unknown');
-    res.json({ user: fmtUser(user) });
+    res.json({ user: fmtUser(sanitizeUser(user)) });
   } catch (err) { console.error('login error:', err); res.status(500).json({ error: 'Internal server error' }); }
 });
 
 app.post('/api/auth/logout', (req: Request, res: Response): void => {
+  const rawToken = req.cookies?.refreshToken as string | undefined;
+  if (rawToken) {
+    try {
+      const tokenHash = hashToken(rawToken);
+      db.prepare('DELETE FROM refresh_tokens WHERE token_hash = ?').run(tokenHash);
+    } catch (err) {
+      console.error('Failed to delete refresh token on logout:', err);
+    }
+    res.clearCookie('refreshToken', {
+      httpOnly: true,
+      secure: process.env.NODE_ENV === 'production',
+      sameSite: 'strict',
+    });
+  }
   req.session.destroy(() => res.json({ ok: true }));
 });
 
@@ -576,8 +623,35 @@ app.get('/api/auth/me', (req: Request, res: Response): void => {
     if (!req.session?.userId) { res.status(401).json({ error: 'Not authenticated' }); return; }
     const user = getUser(req.session.userId);
     if (!user) { res.status(401).json({ error: 'User not found' }); return; }
-    res.json({ user: fmtUser(user) });
+    res.json({ user: fmtUser(sanitizeUser(user)) });
   } catch (err) { console.error('me error:', err); res.status(500).json({ error: 'Internal server error' }); }
+});
+
+app.post('/api/auth/refresh', authRateLimit, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const rawToken = req.cookies?.refreshToken as string | undefined;
+    if (!rawToken) { res.status(401).json({ success: false, error: 'Invalid or expired refresh token' }); return; }
+    const tokenHash = hashToken(rawToken);
+    const row = db.prepare('SELECT * FROM refresh_tokens WHERE token_hash = ? AND expires_at > unixepoch()').get(tokenHash) as Row | undefined;
+    if (!row) { res.status(401).json({ success: false, error: 'Invalid or expired refresh token' }); return; }
+    const user = getUser(row.user_id as number);
+    if (!user) { res.status(401).json({ success: false, error: 'User not found' }); return; }
+    // Rotate: delete old token before regenerating session
+    db.prepare('DELETE FROM refresh_tokens WHERE token_hash = ?').run(tokenHash);
+    res.clearCookie('refreshToken', {
+      httpOnly: true,
+      secure: process.env.NODE_ENV === 'production',
+      sameSite: 'strict',
+    });
+    await new Promise<void>((resolve, reject) =>
+      req.session.regenerate((err) => (err ? reject(err) : resolve()))
+    );
+    req.session.userId = user.id;
+    req.session.userEmail = user.email;
+    req.session.role = user.role === 'ADMIN' ? 'admin' : 'caregiver';
+    issueRefreshToken(user.id, res);
+    res.json({ success: true });
+  } catch (err) { console.error('refresh error:', err); res.status(500).json({ error: 'Internal server error' }); }
 });
 
 // ── Care recipients ───────────────────────────────────────────────────────────

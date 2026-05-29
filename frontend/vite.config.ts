@@ -1,3 +1,4 @@
+// Never prefix secret env vars with VITE_ — they will be exposed in the client bundle
 import react from '@vitejs/plugin-react';
 import { defineConfig } from 'vite';
 
