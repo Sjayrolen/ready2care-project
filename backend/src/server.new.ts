@@ -1,4 +1,4 @@
-// ── Crash guards — very first code, before any imports ────────────────────────
+// ── Crash guards ───────────────────────────────────────────────────────────────
 process.on('uncaughtException', (err) => { console.error('UNCAUGHT EXCEPTION:', err); });
 process.on('unhandledRejection', (reason) => { console.error('UNHANDLED REJECTION:', reason); });
 
@@ -10,7 +10,15 @@ import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import fs from 'node:fs';
-import Database from 'better-sqlite3';
+import pg from 'pg';
+
+const { Pool } = pg;
+
+// ── Postgres pool ─────────────────────────────────────────────────────────────
+if (!process.env.DATABASE_URL) {
+  console.warn('WARNING: DATABASE_URL is not set — database features will fail at runtime.');
+}
+const pool = new Pool({ connectionString: process.env.DATABASE_URL });
 
 // ── Session type augmentation ─────────────────────────────────────────────────
 declare module 'express-session' {
@@ -31,152 +39,137 @@ const SESSION_SECRET = process.env.SESSION_SECRET || 'ready2care-session-secret-
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-// ── SQLite database init — directory first, then open, never exit on error ────
-const dbDir = path.join(__dirname, '../data');
-fs.mkdirSync(dbDir, { recursive: true });
-
-let db: Database.Database;
-try {
-  db = new Database(path.join(dbDir, 'app.db'));
-  db.pragma('journal_mode = WAL');
-  db.pragma('foreign_keys = ON');
-  console.log('SQLite opened:', path.join(dbDir, 'app.db'));
-} catch (err) {
-  console.error('Failed to open SQLite file, using in-memory fallback:', err);
-  db = new Database(':memory:');
-  db.pragma('journal_mode = WAL');
-  db.pragma('foreign_keys = ON');
-}
-
-// ── Schema ────────────────────────────────────────────────────────────────────
-try {
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS users (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      email TEXT UNIQUE NOT NULL,
-      password_hash TEXT NOT NULL,
-      role TEXT NOT NULL DEFAULT 'CAREGIVER',
-      subscription_status TEXT NOT NULL DEFAULT 'FREE',
-      stripe_customer_id TEXT,
-      stripe_subscription_id TEXT,
-      created_at TEXT NOT NULL DEFAULT (datetime('now')),
-      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
-      last_login TEXT
-    );
-    CREATE TABLE IF NOT EXISTS care_recipients (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      name TEXT NOT NULL,
-      date_of_birth TEXT,
-      conditions TEXT NOT NULL DEFAULT '[]',
-      notes TEXT,
-      created_at TEXT NOT NULL DEFAULT (datetime('now')),
-      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
-      archived INTEGER NOT NULL DEFAULT 0,
-      archived_at TEXT
-    );
-    CREATE TABLE IF NOT EXISTS medications (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      care_recipient_id INTEGER NOT NULL REFERENCES care_recipients(id) ON DELETE CASCADE,
-      name TEXT NOT NULL,
-      dosage TEXT,
-      frequency TEXT,
-      start_date TEXT,
-      end_date TEXT,
-      refill_date TEXT,
-      notes TEXT,
-      taken_today INTEGER NOT NULL DEFAULT 0,
-      taken_date TEXT,
-      created_at TEXT NOT NULL DEFAULT (datetime('now')),
-      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
-    );
-    CREATE TABLE IF NOT EXISTS appointments (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      care_recipient_id INTEGER NOT NULL REFERENCES care_recipients(id) ON DELETE CASCADE,
-      title TEXT NOT NULL,
-      description TEXT,
-      scheduled_at TEXT NOT NULL,
-      location TEXT,
-      provider TEXT,
-      notes TEXT,
-      created_at TEXT NOT NULL DEFAULT (datetime('now')),
-      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
-    );
-    CREATE TABLE IF NOT EXISTS journal_entries (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      care_recipient_id INTEGER NOT NULL REFERENCES care_recipients(id) ON DELETE CASCADE,
-      content TEXT,
-      mood TEXT,
-      created_at TEXT NOT NULL DEFAULT (datetime('now')),
-      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
-    );
-    CREATE TABLE IF NOT EXISTS emergency_contacts (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      care_recipient_id INTEGER NOT NULL REFERENCES care_recipients(id) ON DELETE CASCADE,
-      name TEXT NOT NULL,
-      relationship TEXT,
-      phone TEXT,
-      email TEXT,
-      is_primary INTEGER NOT NULL DEFAULT 0,
-      created_at TEXT NOT NULL DEFAULT (datetime('now')),
-      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
-    );
-    CREATE TABLE IF NOT EXISTS audit_log (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
-      action TEXT NOT NULL,
-      resource TEXT,
-      resource_id TEXT,
-      ip_address TEXT,
-      created_at TEXT NOT NULL DEFAULT (datetime('now'))
-    );
-    CREATE TABLE IF NOT EXISTS forum_posts (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      user_id INTEGER NOT NULL REFERENCES users(id),
-      category TEXT NOT NULL,
-      title TEXT NOT NULL,
-      content TEXT NOT NULL,
-      created_at TEXT NOT NULL DEFAULT (datetime('now')),
-      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
-    );
-    CREATE TABLE IF NOT EXISTS forum_replies (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      post_id INTEGER NOT NULL REFERENCES forum_posts(id) ON DELETE CASCADE,
-      user_id INTEGER NOT NULL REFERENCES users(id),
-      content TEXT NOT NULL,
-      created_at TEXT NOT NULL DEFAULT (datetime('now')),
-      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
-    );
-    CREATE TABLE IF NOT EXISTS self_care_checkins (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      user_id INTEGER NOT NULL REFERENCES users(id),
-      sleep_hours REAL,
-      stress_level INTEGER,
-      self_care_note TEXT,
-      created_at TEXT NOT NULL DEFAULT (datetime('now'))
-    );
-    CREATE TABLE IF NOT EXISTS article_views (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      user_id INTEGER NOT NULL REFERENCES users(id),
-      article_id TEXT NOT NULL,
-      view_date TEXT NOT NULL,
-      created_at TEXT NOT NULL DEFAULT (datetime('now')),
-      UNIQUE(user_id, article_id, view_date)
-    );
-    CREATE TABLE IF NOT EXISTS local_searches (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      user_id INTEGER NOT NULL REFERENCES users(id),
-      search_month TEXT NOT NULL,
-      created_at TEXT NOT NULL DEFAULT (datetime('now'))
-    );
-  `);
-  console.log('Schema ready');
-} catch (err) {
-  console.error('Schema init error (non-fatal):', err);
+// ── Schema migration ──────────────────────────────────────────────────────────
+async function initSchema(): Promise<void> {
+  try {
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS users (
+        id SERIAL PRIMARY KEY,
+        email TEXT UNIQUE NOT NULL,
+        password_hash TEXT NOT NULL,
+        role TEXT NOT NULL DEFAULT 'CAREGIVER',
+        subscription_status TEXT NOT NULL DEFAULT 'FREE',
+        stripe_customer_id TEXT,
+        stripe_subscription_id TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        last_login TEXT
+      );
+      CREATE TABLE IF NOT EXISTS care_recipients (
+        id SERIAL PRIMARY KEY,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        date_of_birth TEXT,
+        conditions TEXT NOT NULL DEFAULT '[]',
+        notes TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        archived INTEGER NOT NULL DEFAULT 0,
+        archived_at TEXT
+      );
+      CREATE TABLE IF NOT EXISTS medications (
+        id SERIAL PRIMARY KEY,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        care_recipient_id INTEGER NOT NULL REFERENCES care_recipients(id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        dosage TEXT,
+        frequency TEXT,
+        start_date TEXT,
+        end_date TEXT,
+        refill_date TEXT,
+        notes TEXT,
+        taken_today INTEGER NOT NULL DEFAULT 0,
+        taken_date TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS appointments (
+        id SERIAL PRIMARY KEY,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        care_recipient_id INTEGER NOT NULL REFERENCES care_recipients(id) ON DELETE CASCADE,
+        title TEXT NOT NULL,
+        description TEXT,
+        scheduled_at TEXT NOT NULL,
+        location TEXT,
+        provider TEXT,
+        notes TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS journal_entries (
+        id SERIAL PRIMARY KEY,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        care_recipient_id INTEGER NOT NULL REFERENCES care_recipients(id) ON DELETE CASCADE,
+        content TEXT,
+        mood TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS emergency_contacts (
+        id SERIAL PRIMARY KEY,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        care_recipient_id INTEGER NOT NULL REFERENCES care_recipients(id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        relationship TEXT,
+        phone TEXT,
+        email TEXT,
+        is_primary INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS audit_log (
+        id SERIAL PRIMARY KEY,
+        user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+        action TEXT NOT NULL,
+        resource TEXT,
+        resource_id TEXT,
+        ip_address TEXT,
+        created_at TEXT
+      );
+      CREATE TABLE IF NOT EXISTS forum_posts (
+        id SERIAL PRIMARY KEY,
+        user_id INTEGER NOT NULL REFERENCES users(id),
+        category TEXT NOT NULL,
+        title TEXT NOT NULL,
+        content TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS forum_replies (
+        id SERIAL PRIMARY KEY,
+        post_id INTEGER NOT NULL REFERENCES forum_posts(id) ON DELETE CASCADE,
+        user_id INTEGER NOT NULL REFERENCES users(id),
+        content TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS self_care_checkins (
+        id SERIAL PRIMARY KEY,
+        user_id INTEGER NOT NULL REFERENCES users(id),
+        sleep_hours REAL,
+        stress_level INTEGER,
+        self_care_note TEXT,
+        created_at TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS article_views (
+        id SERIAL PRIMARY KEY,
+        user_id INTEGER NOT NULL REFERENCES users(id),
+        article_id TEXT NOT NULL,
+        view_date TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        UNIQUE(user_id, article_id, view_date)
+      );
+      CREATE TABLE IF NOT EXISTS local_searches (
+        id SERIAL PRIMARY KEY,
+        user_id INTEGER NOT NULL REFERENCES users(id),
+        search_month TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+    `);
+    console.log('Schema ready');
+  } catch (err) {
+    console.error('Schema init error (non-fatal):', err);
+  }
 }
 
 // ── Encryption ────────────────────────────────────────────────────────────────
@@ -198,11 +191,12 @@ function decrypt(data: string): string {
   } catch { return ''; }
 }
 
-// ── Audit (fire-and-forget, synchronous but swallows errors) ──────────────────
+// ── Audit (fire-and-forget) ───────────────────────────────────────────────────
 function audit(userId: number | undefined, action: string, resource: string, ip: string): void {
-  try {
-    db.prepare('INSERT INTO audit_log (user_id, action, resource, ip_address) VALUES (?, ?, ?, ?)').run(userId ?? null, action, resource, ip);
-  } catch { /* never fail requests */ }
+  pool.query(
+    'INSERT INTO audit_log (user_id, action, resource, ip_address, created_at) VALUES ($1, $2, $3, $4, $5)',
+    [userId ?? null, action, resource, ip, new Date().toISOString()]
+  ).catch(err => console.error('Audit error:', err));
 }
 
 // ── Row type aliases ──────────────────────────────────────────────────────────
@@ -238,7 +232,7 @@ function fmtRecipient(r: Row) {
 }
 function fmtMed(m: Row) {
   const today = new Date().toISOString().split('T')[0];
-  const takenToday = m.taken_date === today && m.taken_today === 1;
+  const takenToday = m.taken_date === today && Number(m.taken_today) === 1;
   const daysToRefill = m.refill_date ? Math.ceil((new Date(m.refill_date).getTime() - Date.now()) / 86400000) : null;
   return {
     id: m.id,
@@ -343,10 +337,10 @@ const LOCAL_PROVIDERS = [
 ];
 
 // ── Seed ──────────────────────────────────────────────────────────────────────
-function seedDatabase() {
+async function seedDatabase(): Promise<void> {
   try {
-    const row = db.prepare('SELECT COUNT(*) as count FROM users').get() as { count: number };
-    if (row.count > 0) return;
+    const { rows } = await pool.query('SELECT COUNT(*) as count FROM users');
+    if (parseInt(rows[0].count) > 0) return;
 
     console.log('\n====================================================');
     console.log('  READY2CARE — FIRST RUN SEED CREDENTIALS');
@@ -358,55 +352,85 @@ function seedDatabase() {
     const premHash  = bcrypt.hashSync('Premium1234!', 10);
     const now = new Date().toISOString();
 
-    const ins = db.prepare('INSERT INTO users (email, password_hash, role, subscription_status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)');
-    ins.run('admin@ready2care.app',   adminHash, 'ADMIN',    'PREMIUM', now, now);
-    const demoRes = ins.run('demo@ready2care.app',    demoHash,  'CAREGIVER', 'FREE',    now, now);
-    const premRes = ins.run('premium@ready2care.app', premHash,  'CAREGIVER', 'PREMIUM', now, now);
-    const demoId = Number(demoRes.lastInsertRowid);
-    const premId = Number(premRes.lastInsertRowid);
-
-    const insR = db.prepare('INSERT INTO care_recipients (user_id, name, date_of_birth, conditions, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)');
-    const mRes = insR.run(demoId, 'Margaret Chen', '1946-03-15', JSON.stringify(['Type 2 Diabetes', 'Early-stage Dementia']), now, now);
-    insR.run(premId, 'Robert Williams', '1938-07-22', JSON.stringify(['COPD', 'Heart Disease']), now, now);
-    const mId = Number(mRes.lastInsertRowid);
+    await pool.query(
+      'INSERT INTO users (email, password_hash, role, subscription_status, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6)',
+      ['admin@ready2care.app', adminHash, 'ADMIN', 'PREMIUM', now, now]
+    );
+    const demoRes = await pool.query(
+      'INSERT INTO users (email, password_hash, role, subscription_status, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id',
+      ['demo@ready2care.app', demoHash, 'CAREGIVER', 'FREE', now, now]
+    );
+    const premRes = await pool.query(
+      'INSERT INTO users (email, password_hash, role, subscription_status, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id',
+      ['premium@ready2care.app', premHash, 'CAREGIVER', 'PREMIUM', now, now]
+    );
+    const demoId = demoRes.rows[0].id as number;
+    const premId = premRes.rows[0].id as number;
 
     const today = new Date();
     const dateOnly = (n: number) => new Date(today.getTime() + n * 86400000).toISOString().split('T')[0];
     const daysOut  = (n: number) => { const d = new Date(today.getTime() + n * 86400000); d.setHours(10,0,0,0); return d.toISOString(); };
 
-    const insM = db.prepare('INSERT INTO medications (user_id, care_recipient_id, name, dosage, frequency, refill_date, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
+    const mRes = await pool.query(
+      'INSERT INTO care_recipients (user_id, name, date_of_birth, conditions, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id',
+      [demoId, 'Margaret Chen', '1946-03-15', JSON.stringify(['Type 2 Diabetes', 'Early-stage Dementia']), now, now]
+    );
+    await pool.query(
+      'INSERT INTO care_recipients (user_id, name, date_of_birth, conditions, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6)',
+      [premId, 'Robert Williams', '1938-07-22', JSON.stringify(['COPD', 'Heart Disease']), now, now]
+    );
+    const mId = mRes.rows[0].id as number;
+
     for (const m of [
-      ['Metformin',    '500mg',    'Twice daily with meals',       dateOnly(14)],
-      ['Donepezil',    '10mg',     'Once daily at bedtime',        dateOnly(25)],
-      ['Atorvastatin', '20mg',     'Once daily at bedtime',        dateOnly(30)],
-      ['Lisinopril',   '10mg',     'Once daily in morning',        dateOnly(5)],
-      ['Vitamin D3',   '1000 IU',  'Once daily with breakfast',    dateOnly(60)],
-    ]) insM.run(demoId, mId, m[0], m[1], m[2], m[3], now, now);
+      ['Metformin',    '500mg',   'Twice daily with meals',    dateOnly(14)],
+      ['Donepezil',    '10mg',    'Once daily at bedtime',     dateOnly(25)],
+      ['Atorvastatin', '20mg',    'Once daily at bedtime',     dateOnly(30)],
+      ['Lisinopril',   '10mg',    'Once daily in morning',     dateOnly(5)],
+      ['Vitamin D3',   '1000 IU', 'Once daily with breakfast', dateOnly(60)],
+    ]) {
+      await pool.query(
+        'INSERT INTO medications (user_id, care_recipient_id, name, dosage, frequency, refill_date, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)',
+        [demoId, mId, m[0], m[1], m[2], m[3], now, now]
+      );
+    }
 
-    const insA = db.prepare('INSERT INTO appointments (user_id, care_recipient_id, title, scheduled_at, provider, location, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
     for (const a of [
-      ['Neurology Checkup',        daysOut(1),  'Dr. Elena Chen',    'Memorial Medical Center, Rm 304'],
-      ['Endocrinology Follow-up',  daysOut(7),  'Dr. Raj Patel',     'Sunrise Health Clinic, Suite 201'],
-      ['Lab Work — Blood Draw',    daysOut(14), 'Quest Diagnostics', '450 Main St, Lab Services'],
-    ]) insA.run(demoId, mId, a[0], a[1], a[2], a[3], now, now);
+      ['Neurology Checkup',       daysOut(1),  'Dr. Elena Chen',    'Memorial Medical Center, Rm 304'],
+      ['Endocrinology Follow-up', daysOut(7),  'Dr. Raj Patel',     'Sunrise Health Clinic, Suite 201'],
+      ['Lab Work — Blood Draw',   daysOut(14), 'Quest Diagnostics', '450 Main St, Lab Services'],
+    ]) {
+      await pool.query(
+        'INSERT INTO appointments (user_id, care_recipient_id, title, scheduled_at, provider, location, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)',
+        [demoId, mId, a[0], a[1], a[2], a[3], now, now]
+      );
+    }
 
-    const insC = db.prepare('INSERT INTO emergency_contacts (user_id, care_recipient_id, name, relationship, phone, is_primary, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
-    insC.run(demoId, mId, 'John Chen', 'Son',             '(555) 123-4567', 1, now, now);
-    insC.run(demoId, mId, 'Mary Lin',  'Daughter-in-law', '(555) 987-6543', 0, now, now);
+    await pool.query(
+      'INSERT INTO emergency_contacts (user_id, care_recipient_id, name, relationship, phone, is_primary, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)',
+      [demoId, mId, 'John Chen', 'Son', '(555) 123-4567', 1, now, now]
+    );
+    await pool.query(
+      'INSERT INTO emergency_contacts (user_id, care_recipient_id, name, relationship, phone, is_primary, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)',
+      [demoId, mId, 'Mary Lin', 'Daughter-in-law', '(555) 987-6543', 0, now, now]
+    );
 
-    const insP = db.prepare('INSERT INTO forum_posts (user_id, category, title, content, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)');
     for (const [uid, cat, title, content] of [
-      [demoId, 'Caregiver Burnout', 'Running on Empty — How Do You Keep Going?',           "Some days I feel like I have nothing left. Mom needs so much more help now and I honestly don't know how to do this long-term. Anyone else feel this way?"],
-      [premId, 'Caregiver Burnout', 'When Self-Care Feels Selfish',                        "Every time I try to do something for myself, I feel guilty. I took an hour to read yesterday and the whole time I was thinking 'I should be doing something for dad.' How do you balance your own needs?"],
-      [demoId, 'Caregiver Burnout', "I Finally Asked for Help — Here's What Happened",    "For 2 years I refused to admit I needed help. Last month I found a respite program. 8 hours a week changed my life. Please don't wait as long as I did."],
-      [premId, 'Grief & Loss',     'Grieving Someone Who Is Still Here',                  "Anticipatory grief is real. My mother is physically present but the person I knew is slowly disappearing. Is anyone else processing this?"],
-      [demoId, 'Grief & Loss',     'Finding Peace With an Uncertain Future',               "I've been struggling with not knowing what comes next. What helps you stay present when the future feels scary?"],
-      [premId, 'Daily Wins',       'She Remembered My Name Today',                        "Mom remembered my name when I walked in this morning. She hasn't done that in weeks. I cried. These small moments are everything."],
-      [demoId, 'Daily Wins',       'First Successful Family Outing in 6 Months',          "We made it to the farmers market! 45 minutes. Dad laughed at a dog in a sweater. I haven't heard him genuinely laugh in months."],
-      [premId, 'Daily Wins',       'Found an Amazing Respite Program',                    "Free 5-day respite through our county aging services. Found it using the Payment Navigation tools here. Sharing in case others haven't looked into these programs."],
-      [demoId, 'Ask the Community','Best approaches for tracking all the medications?',   "Margaret is on 6 different pills at different times. How do you stay on top of it all? Looking for strategies that also work when her aide covers."],
-      [premId, 'Ask the Community',"How to talk to siblings who don't help?",             "My two brothers visit twice a year and think everything is fine. I do 100% of the care. Has anyone figured out how to have this conversation without destroying the family relationship?"],
-    ] as Array<[number, string, string, string]>) insP.run(uid, cat, title, content, now, now);
+      [demoId, 'Caregiver Burnout', 'Running on Empty — How Do You Keep Going?',        "Some days I feel like I have nothing left. Mom needs so much more help now and I honestly don't know how to do this long-term. Anyone else feel this way?"],
+      [premId, 'Caregiver Burnout', 'When Self-Care Feels Selfish',                     "Every time I try to do something for myself, I feel guilty. I took an hour to read yesterday and the whole time I was thinking 'I should be doing something for dad.' How do you balance your own needs?"],
+      [demoId, 'Caregiver Burnout', "I Finally Asked for Help — Here's What Happened",  "For 2 years I refused to admit I needed help. Last month I found a respite program. 8 hours a week changed my life. Please don't wait as long as I did."],
+      [premId, 'Grief & Loss',      'Grieving Someone Who Is Still Here',               "Anticipatory grief is real. My mother is physically present but the person I knew is slowly disappearing. Is anyone else processing this?"],
+      [demoId, 'Grief & Loss',      'Finding Peace With an Uncertain Future',           "I've been struggling with not knowing what comes next. What helps you stay present when the future feels scary?"],
+      [premId, 'Daily Wins',        'She Remembered My Name Today',                     "Mom remembered my name when I walked in this morning. She hasn't done that in weeks. I cried. These small moments are everything."],
+      [demoId, 'Daily Wins',        'First Successful Family Outing in 6 Months',       "We made it to the farmers market! 45 minutes. Dad laughed at a dog in a sweater. I haven't heard him genuinely laugh in months."],
+      [premId, 'Daily Wins',        'Found an Amazing Respite Program',                 "Free 5-day respite through our county aging services. Found it using the Payment Navigation tools here. Sharing in case others haven't looked into these programs."],
+      [demoId, 'Ask the Community', 'Best approaches for tracking all the medications?',"Margaret is on 6 different pills at different times. How do you stay on top of it all? Looking for strategies that also work when her aide covers."],
+      [premId, 'Ask the Community', "How to talk to siblings who don't help?",          "My two brothers visit twice a year and think everything is fine. I do 100% of the care. Has anyone figured out how to have this conversation without destroying the family relationship?"],
+    ] as Array<[number, string, string, string]>) {
+      await pool.query(
+        'INSERT INTO forum_posts (user_id, category, title, content, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6)',
+        [uid, cat, title, content, now, now]
+      );
+    }
 
     console.log(`  Admin:           admin@ready2care.app  /  ${adminPwd}`);
     console.log(`  Demo (free):     demo@ready2care.app   /  Demo1234!`);
@@ -449,12 +473,13 @@ function requireAdmin(req: Request, res: Response, next: NextFunction): void {
   if (!req.session?.userId || req.session.role !== 'admin') { res.status(403).json({ error: 'Admin access required' }); return; }
   next();
 }
-function getUser(userId: number): Row | undefined {
-  return db.prepare('SELECT * FROM users WHERE id = ?').get(userId) as Row | undefined;
+async function getUser(userId: number): Promise<Row | undefined> {
+  const { rows } = await pool.query('SELECT * FROM users WHERE id = $1', [userId]);
+  return rows[0];
 }
-function userOwnsRecipient(userId: number, recipientId: number): boolean {
-  const r = db.prepare('SELECT id FROM care_recipients WHERE id = ? AND user_id = ?').get(recipientId, userId);
-  return !!r;
+async function userOwnsRecipient(userId: number, recipientId: number): Promise<boolean> {
+  const { rows } = await pool.query('SELECT id FROM care_recipients WHERE id = $1 AND user_id = $2', [recipientId, userId]);
+  return rows.length > 0;
 }
 
 // ── Auth routes ───────────────────────────────────────────────────────────────
@@ -462,12 +487,15 @@ app.post('/api/auth/signup', async (req: Request, res: Response): Promise<void> 
   try {
     const { email, password } = req.body as { email?: string; password?: string };
     if (!email || !password || password.length < 8) { res.status(400).json({ error: 'Email and password (min 8 chars) required' }); return; }
-    const existing = db.prepare('SELECT id FROM users WHERE email = ?').get(email.toLowerCase());
-    if (existing) { res.status(409).json({ error: 'An account with that email already exists' }); return; }
+    const { rows: existing } = await pool.query('SELECT id FROM users WHERE email = $1', [email.toLowerCase()]);
+    if (existing.length > 0) { res.status(409).json({ error: 'An account with that email already exists' }); return; }
     const hash = await bcrypt.hash(password, 10);
     const now = new Date().toISOString();
-    const result = db.prepare('INSERT INTO users (email, password_hash, role, subscription_status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)').run(email.toLowerCase(), hash, 'CAREGIVER', 'FREE', now, now);
-    const user = db.prepare('SELECT * FROM users WHERE id = ?').get(Number(result.lastInsertRowid)) as Row;
+    const { rows } = await pool.query(
+      'INSERT INTO users (email, password_hash, role, subscription_status, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6) RETURNING *',
+      [email.toLowerCase(), hash, 'CAREGIVER', 'FREE', now, now]
+    );
+    const user = rows[0];
     req.session.userId = user.id;
     req.session.userEmail = user.email;
     req.session.role = 'caregiver';
@@ -480,11 +508,12 @@ app.post('/api/auth/login', async (req: Request, res: Response): Promise<void> =
   try {
     const { email, password } = req.body as { email?: string; password?: string };
     if (!email || !password) { res.status(400).json({ error: 'Email and password required' }); return; }
-    const user = db.prepare('SELECT * FROM users WHERE email = ?').get(email.toLowerCase()) as Row | undefined;
+    const { rows } = await pool.query('SELECT * FROM users WHERE email = $1', [email.toLowerCase()]);
+    const user = rows[0] as Row | undefined;
     if (!user) { res.status(401).json({ error: 'Invalid email or password' }); return; }
     const valid = await bcrypt.compare(password, user.password_hash);
     if (!valid) { res.status(401).json({ error: 'Invalid email or password' }); return; }
-    db.prepare('UPDATE users SET last_login = ?, updated_at = ? WHERE id = ?').run(new Date().toISOString(), new Date().toISOString(), user.id);
+    await pool.query('UPDATE users SET last_login = $1, updated_at = $2 WHERE id = $3', [new Date().toISOString(), new Date().toISOString(), user.id]);
     const role = user.role === 'ADMIN' ? 'admin' : 'caregiver';
     req.session.userId = user.id;
     req.session.userEmail = user.email;
@@ -498,270 +527,313 @@ app.post('/api/auth/logout', (req: Request, res: Response): void => {
   req.session.destroy(() => res.json({ ok: true }));
 });
 
-app.get('/api/auth/me', (req: Request, res: Response): void => {
+app.get('/api/auth/me', async (req: Request, res: Response): Promise<void> => {
   try {
     if (!req.session?.userId) { res.status(401).json({ error: 'Not authenticated' }); return; }
-    const user = getUser(req.session.userId);
+    const user = await getUser(req.session.userId);
     if (!user) { res.status(401).json({ error: 'User not found' }); return; }
     res.json({ user: fmtUser(user) });
   } catch (err) { console.error('me error:', err); res.status(500).json({ error: 'Internal server error' }); }
 });
 
 // ── Care recipients ───────────────────────────────────────────────────────────
-app.get('/api/care-recipients', requireAuth, (req: Request, res: Response): void => {
+app.get('/api/care-recipients', requireAuth, async (req: Request, res: Response): Promise<void> => {
   try {
-    const rows = db.prepare('SELECT * FROM care_recipients WHERE user_id = ? ORDER BY created_at ASC').all(req.session.userId!) as Row[];
+    const { rows } = await pool.query('SELECT * FROM care_recipients WHERE user_id = $1 ORDER BY created_at ASC', [req.session.userId!]);
     res.json(rows.map(fmtRecipient));
   } catch (err) { console.error(err); res.status(500).json({ error: 'Internal server error' }); }
 });
 
-app.get('/api/care-recipients/active', requireAuth, (req: Request, res: Response): void => {
+app.get('/api/care-recipients/active', requireAuth, async (req: Request, res: Response): Promise<void> => {
   try {
-    const rows = db.prepare('SELECT * FROM care_recipients WHERE user_id = ? AND archived = 0 ORDER BY created_at ASC').all(req.session.userId!) as Row[];
+    const { rows } = await pool.query('SELECT * FROM care_recipients WHERE user_id = $1 AND archived = 0 ORDER BY created_at ASC', [req.session.userId!]);
     res.json(rows.map(fmtRecipient));
   } catch (err) { console.error(err); res.status(500).json({ error: 'Internal server error' }); }
 });
 
-app.post('/api/care-recipients', requireAuth, (req: Request, res: Response): void => {
+app.post('/api/care-recipients', requireAuth, async (req: Request, res: Response): Promise<void> => {
   try {
     const userId = req.session.userId!;
-    const user = getUser(userId);
+    const user = await getUser(userId);
     if (!user) { res.status(401).json({ error: 'Not found' }); return; }
-    const count = (db.prepare('SELECT COUNT(*) as count FROM care_recipients WHERE user_id = ?').get(userId) as { count: number }).count;
+    const { rows: cr } = await pool.query('SELECT COUNT(*) as count FROM care_recipients WHERE user_id = $1', [userId]);
+    const count = parseInt(cr[0].count);
     if (user.subscription_status !== 'PREMIUM' && count >= 1) {
       res.status(403).json({ error: 'Free plan allows 1 care recipient. Upgrade to add more.', code: 'PREMIUM_REQUIRED' }); return;
     }
     const { name, date_of_birth, conditions } = req.body as { name?: string; date_of_birth?: string; conditions?: string[] };
     if (!name) { res.status(400).json({ error: 'Name is required' }); return; }
     const now = new Date().toISOString();
-    const result = db.prepare('INSERT INTO care_recipients (user_id, name, date_of_birth, conditions, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)').run(userId, name, date_of_birth || null, JSON.stringify(conditions || []), now, now);
-    const row = db.prepare('SELECT * FROM care_recipients WHERE id = ?').get(Number(result.lastInsertRowid)) as Row;
-    res.json(fmtRecipient(row));
+    const { rows } = await pool.query(
+      'INSERT INTO care_recipients (user_id, name, date_of_birth, conditions, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6) RETURNING *',
+      [userId, name, date_of_birth || null, JSON.stringify(conditions || []), now, now]
+    );
+    res.json(fmtRecipient(rows[0]));
   } catch (err) { console.error(err); res.status(500).json({ error: 'Internal server error' }); }
 });
 
-app.put('/api/care-recipients/:id', requireAuth, (req: Request, res: Response): void => {
+app.put('/api/care-recipients/:id', requireAuth, async (req: Request, res: Response): Promise<void> => {
   try {
     const userId = req.session.userId!;
     const id = Number(req.params.id);
-    if (!userOwnsRecipient(userId, id)) { res.status(404).json({ error: 'Not found' }); return; }
+    if (!await userOwnsRecipient(userId, id)) { res.status(404).json({ error: 'Not found' }); return; }
     const { name, date_of_birth, conditions } = req.body as { name?: string; date_of_birth?: string; conditions?: string[] };
     const now = new Date().toISOString();
-    db.prepare('UPDATE care_recipients SET name = ?, date_of_birth = ?, conditions = ?, updated_at = ? WHERE id = ?').run(name || '', date_of_birth || null, JSON.stringify(conditions || []), now, id);
-    const row = db.prepare('SELECT * FROM care_recipients WHERE id = ?').get(id) as Row;
-    res.json(fmtRecipient(row));
+    await pool.query(
+      'UPDATE care_recipients SET name = $1, date_of_birth = $2, conditions = $3, updated_at = $4 WHERE id = $5',
+      [name || '', date_of_birth || null, JSON.stringify(conditions || []), now, id]
+    );
+    const { rows } = await pool.query('SELECT * FROM care_recipients WHERE id = $1', [id]);
+    res.json(fmtRecipient(rows[0]));
   } catch (err) { console.error(err); res.status(500).json({ error: 'Internal server error' }); }
 });
 
 // ── Medications ───────────────────────────────────────────────────────────────
-app.get('/api/medications', requireAuth, (req: Request, res: Response): void => {
+app.get('/api/medications', requireAuth, async (req: Request, res: Response): Promise<void> => {
   try {
     const userId = req.session.userId!;
     const recipientId = Number(req.query.recipientId);
-    if (!recipientId || !userOwnsRecipient(userId, recipientId)) { res.status(404).json({ error: 'Not found' }); return; }
-    const rows = db.prepare('SELECT * FROM medications WHERE care_recipient_id = ? ORDER BY name ASC').all(recipientId) as Row[];
+    if (!recipientId || !await userOwnsRecipient(userId, recipientId)) { res.status(404).json({ error: 'Not found' }); return; }
+    const { rows } = await pool.query('SELECT * FROM medications WHERE care_recipient_id = $1 ORDER BY name ASC', [recipientId]);
     res.json(rows.map(fmtMed));
   } catch (err) { console.error(err); res.status(500).json({ error: 'Internal server error' }); }
 });
 
-app.post('/api/medications', requireAuth, (req: Request, res: Response): void => {
+app.post('/api/medications', requireAuth, async (req: Request, res: Response): Promise<void> => {
   try {
     const userId = req.session.userId!;
-    const user = getUser(userId);
+    const user = await getUser(userId);
     if (!user) { res.status(401).json({ error: 'Not found' }); return; }
     const { care_recipient_id, name, dosage, frequency, refill_date, notes } = req.body as Record<string, string>;
     if (!care_recipient_id || !name) { res.status(400).json({ error: 'care_recipient_id and name required' }); return; }
     const recipientId = Number(care_recipient_id);
-    if (!userOwnsRecipient(userId, recipientId)) { res.status(404).json({ error: 'Not found' }); return; }
-    const count = (db.prepare('SELECT COUNT(*) as count FROM medications WHERE care_recipient_id = ?').get(recipientId) as { count: number }).count;
+    if (!await userOwnsRecipient(userId, recipientId)) { res.status(404).json({ error: 'Not found' }); return; }
+    const { rows: cr } = await pool.query('SELECT COUNT(*) as count FROM medications WHERE care_recipient_id = $1', [recipientId]);
+    const count = parseInt(cr[0].count);
     if (user.subscription_status !== 'PREMIUM' && count >= 5) {
       res.status(403).json({ error: 'Free plan allows 5 medications per recipient.', code: 'PREMIUM_REQUIRED' }); return;
     }
     const now = new Date().toISOString();
-    const result = db.prepare('INSERT INTO medications (user_id, care_recipient_id, name, dosage, frequency, refill_date, notes, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)').run(userId, recipientId, name, dosage || null, frequency || null, refill_date || null, notes || null, now, now);
-    const row = db.prepare('SELECT * FROM medications WHERE id = ?').get(Number(result.lastInsertRowid)) as Row;
-    res.json(fmtMed(row));
+    const { rows } = await pool.query(
+      'INSERT INTO medications (user_id, care_recipient_id, name, dosage, frequency, refill_date, notes, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING *',
+      [userId, recipientId, name, dosage || null, frequency || null, refill_date || null, notes || null, now, now]
+    );
+    res.json(fmtMed(rows[0]));
   } catch (err) { console.error(err); res.status(500).json({ error: 'Internal server error' }); }
 });
 
-app.put('/api/medications/:id', requireAuth, (req: Request, res: Response): void => {
+app.put('/api/medications/:id', requireAuth, async (req: Request, res: Response): Promise<void> => {
   try {
     const userId = req.session.userId!;
     const id = Number(req.params.id);
-    const med = db.prepare('SELECT * FROM medications WHERE id = ?').get(id) as Row | undefined;
-    if (!med || !userOwnsRecipient(userId, med.care_recipient_id)) { res.status(404).json({ error: 'Not found' }); return; }
+    const { rows: mr } = await pool.query('SELECT * FROM medications WHERE id = $1', [id]);
+    const med = mr[0] as Row | undefined;
+    if (!med || !await userOwnsRecipient(userId, med.care_recipient_id)) { res.status(404).json({ error: 'Not found' }); return; }
     const { name, dosage, frequency, refill_date, notes } = req.body as Record<string, string>;
     const now = new Date().toISOString();
-    db.prepare('UPDATE medications SET name = ?, dosage = ?, frequency = ?, refill_date = ?, notes = ?, updated_at = ? WHERE id = ?').run(name, dosage || null, frequency || null, refill_date || null, notes || null, now, id);
-    const row = db.prepare('SELECT * FROM medications WHERE id = ?').get(id) as Row;
-    res.json(fmtMed(row));
+    await pool.query(
+      'UPDATE medications SET name = $1, dosage = $2, frequency = $3, refill_date = $4, notes = $5, updated_at = $6 WHERE id = $7',
+      [name, dosage || null, frequency || null, refill_date || null, notes || null, now, id]
+    );
+    const { rows } = await pool.query('SELECT * FROM medications WHERE id = $1', [id]);
+    res.json(fmtMed(rows[0]));
   } catch (err) { console.error(err); res.status(500).json({ error: 'Internal server error' }); }
 });
 
-app.delete('/api/medications/:id', requireAuth, (req: Request, res: Response): void => {
+app.delete('/api/medications/:id', requireAuth, async (req: Request, res: Response): Promise<void> => {
   try {
     const userId = req.session.userId!;
     const id = Number(req.params.id);
-    const med = db.prepare('SELECT * FROM medications WHERE id = ?').get(id) as Row | undefined;
-    if (!med || !userOwnsRecipient(userId, med.care_recipient_id)) { res.status(404).json({ error: 'Not found' }); return; }
-    db.prepare('DELETE FROM medications WHERE id = ?').run(id);
+    const { rows: mr } = await pool.query('SELECT * FROM medications WHERE id = $1', [id]);
+    const med = mr[0] as Row | undefined;
+    if (!med || !await userOwnsRecipient(userId, med.care_recipient_id)) { res.status(404).json({ error: 'Not found' }); return; }
+    await pool.query('DELETE FROM medications WHERE id = $1', [id]);
     res.json({ ok: true });
   } catch (err) { console.error(err); res.status(500).json({ error: 'Internal server error' }); }
 });
 
-app.post('/api/medications/:id/take', requireAuth, (req: Request, res: Response): void => {
+app.post('/api/medications/:id/take', requireAuth, async (req: Request, res: Response): Promise<void> => {
   try {
     const userId = req.session.userId!;
     const id = Number(req.params.id);
-    const med = db.prepare('SELECT * FROM medications WHERE id = ?').get(id) as Row | undefined;
-    if (!med || !userOwnsRecipient(userId, med.care_recipient_id)) { res.status(404).json({ error: 'Not found' }); return; }
+    const { rows: mr } = await pool.query('SELECT * FROM medications WHERE id = $1', [id]);
+    const med = mr[0] as Row | undefined;
+    if (!med || !await userOwnsRecipient(userId, med.care_recipient_id)) { res.status(404).json({ error: 'Not found' }); return; }
     const today = new Date().toISOString().split('T')[0];
-    const alreadyTaken = med.taken_date === today && med.taken_today === 1;
-    db.prepare('UPDATE medications SET taken_today = ?, taken_date = ?, updated_at = ? WHERE id = ?').run(alreadyTaken ? 0 : 1, today, new Date().toISOString(), id);
+    const alreadyTaken = med.taken_date === today && Number(med.taken_today) === 1;
+    await pool.query(
+      'UPDATE medications SET taken_today = $1, taken_date = $2, updated_at = $3 WHERE id = $4',
+      [alreadyTaken ? 0 : 1, today, new Date().toISOString(), id]
+    );
     res.json({ taken: !alreadyTaken });
   } catch (err) { console.error(err); res.status(500).json({ error: 'Internal server error' }); }
 });
 
 // ── Appointments ──────────────────────────────────────────────────────────────
-app.get('/api/appointments', requireAuth, (req: Request, res: Response): void => {
+app.get('/api/appointments', requireAuth, async (req: Request, res: Response): Promise<void> => {
   try {
     const userId = req.session.userId!;
     const recipientId = Number(req.query.recipientId);
-    if (!recipientId || !userOwnsRecipient(userId, recipientId)) { res.status(404).json({ error: 'Not found' }); return; }
-    const rows = db.prepare('SELECT * FROM appointments WHERE care_recipient_id = ? ORDER BY scheduled_at ASC').all(recipientId) as Row[];
+    if (!recipientId || !await userOwnsRecipient(userId, recipientId)) { res.status(404).json({ error: 'Not found' }); return; }
+    const { rows } = await pool.query('SELECT * FROM appointments WHERE care_recipient_id = $1 ORDER BY scheduled_at ASC', [recipientId]);
     res.json(rows.map(fmtAppt));
   } catch (err) { console.error(err); res.status(500).json({ error: 'Internal server error' }); }
 });
 
-app.post('/api/appointments', requireAuth, (req: Request, res: Response): void => {
+app.post('/api/appointments', requireAuth, async (req: Request, res: Response): Promise<void> => {
   try {
     const userId = req.session.userId!;
-    const user = getUser(userId);
+    const user = await getUser(userId);
     if (!user) { res.status(401).json({ error: 'Not found' }); return; }
     const { care_recipient_id, title, datetime, location, provider, notes } = req.body as Record<string, string>;
     if (!care_recipient_id || !title || !datetime) { res.status(400).json({ error: 'care_recipient_id, title, and datetime required' }); return; }
     const recipientId = Number(care_recipient_id);
-    if (!userOwnsRecipient(userId, recipientId)) { res.status(404).json({ error: 'Not found' }); return; }
-    const count = (db.prepare('SELECT COUNT(*) as count FROM appointments WHERE care_recipient_id = ?').get(recipientId) as { count: number }).count;
+    if (!await userOwnsRecipient(userId, recipientId)) { res.status(404).json({ error: 'Not found' }); return; }
+    const { rows: cr } = await pool.query('SELECT COUNT(*) as count FROM appointments WHERE care_recipient_id = $1', [recipientId]);
+    const count = parseInt(cr[0].count);
     if (user.subscription_status !== 'PREMIUM' && count >= 5) {
       res.status(403).json({ error: 'Free plan allows 5 appointments per recipient.', code: 'PREMIUM_REQUIRED' }); return;
     }
     const now = new Date().toISOString();
-    const result = db.prepare('INSERT INTO appointments (user_id, care_recipient_id, title, scheduled_at, location, provider, notes, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)').run(userId, recipientId, title, new Date(datetime).toISOString(), location || null, provider || null, notes || null, now, now);
-    const row = db.prepare('SELECT * FROM appointments WHERE id = ?').get(Number(result.lastInsertRowid)) as Row;
-    res.json(fmtAppt(row));
+    const { rows } = await pool.query(
+      'INSERT INTO appointments (user_id, care_recipient_id, title, scheduled_at, location, provider, notes, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING *',
+      [userId, recipientId, title, new Date(datetime).toISOString(), location || null, provider || null, notes || null, now, now]
+    );
+    res.json(fmtAppt(rows[0]));
   } catch (err) { console.error(err); res.status(500).json({ error: 'Internal server error' }); }
 });
 
-app.put('/api/appointments/:id', requireAuth, (req: Request, res: Response): void => {
+app.put('/api/appointments/:id', requireAuth, async (req: Request, res: Response): Promise<void> => {
   try {
     const userId = req.session.userId!;
     const id = Number(req.params.id);
-    const appt = db.prepare('SELECT * FROM appointments WHERE id = ?').get(id) as Row | undefined;
-    if (!appt || !userOwnsRecipient(userId, appt.care_recipient_id)) { res.status(404).json({ error: 'Not found' }); return; }
+    const { rows: ar } = await pool.query('SELECT * FROM appointments WHERE id = $1', [id]);
+    const appt = ar[0] as Row | undefined;
+    if (!appt || !await userOwnsRecipient(userId, appt.care_recipient_id)) { res.status(404).json({ error: 'Not found' }); return; }
     const { title, datetime, location, provider, notes } = req.body as Record<string, string>;
     const now = new Date().toISOString();
-    db.prepare('UPDATE appointments SET title = ?, scheduled_at = ?, location = ?, provider = ?, notes = ?, updated_at = ? WHERE id = ?').run(title, new Date(datetime).toISOString(), location || null, provider || null, notes || null, now, id);
-    const row = db.prepare('SELECT * FROM appointments WHERE id = ?').get(id) as Row;
-    res.json(fmtAppt(row));
+    await pool.query(
+      'UPDATE appointments SET title = $1, scheduled_at = $2, location = $3, provider = $4, notes = $5, updated_at = $6 WHERE id = $7',
+      [title, new Date(datetime).toISOString(), location || null, provider || null, notes || null, now, id]
+    );
+    const { rows } = await pool.query('SELECT * FROM appointments WHERE id = $1', [id]);
+    res.json(fmtAppt(rows[0]));
   } catch (err) { console.error(err); res.status(500).json({ error: 'Internal server error' }); }
 });
 
-app.delete('/api/appointments/:id', requireAuth, (req: Request, res: Response): void => {
+app.delete('/api/appointments/:id', requireAuth, async (req: Request, res: Response): Promise<void> => {
   try {
     const userId = req.session.userId!;
     const id = Number(req.params.id);
-    const appt = db.prepare('SELECT * FROM appointments WHERE id = ?').get(id) as Row | undefined;
-    if (!appt || !userOwnsRecipient(userId, appt.care_recipient_id)) { res.status(404).json({ error: 'Not found' }); return; }
-    db.prepare('DELETE FROM appointments WHERE id = ?').run(id);
+    const { rows: ar } = await pool.query('SELECT * FROM appointments WHERE id = $1', [id]);
+    const appt = ar[0] as Row | undefined;
+    if (!appt || !await userOwnsRecipient(userId, appt.care_recipient_id)) { res.status(404).json({ error: 'Not found' }); return; }
+    await pool.query('DELETE FROM appointments WHERE id = $1', [id]);
     res.json({ ok: true });
   } catch (err) { console.error(err); res.status(500).json({ error: 'Internal server error' }); }
 });
 
 // ── Journal ───────────────────────────────────────────────────────────────────
-app.get('/api/journal', requireAuth, (req: Request, res: Response): void => {
+app.get('/api/journal', requireAuth, async (req: Request, res: Response): Promise<void> => {
   try {
     const userId = req.session.userId!;
     const recipientId = Number(req.query.recipientId);
-    if (!recipientId || !userOwnsRecipient(userId, recipientId)) { res.status(404).json({ error: 'Not found' }); return; }
-    const rows = db.prepare('SELECT id, care_recipient_id, mood, created_at FROM journal_entries WHERE care_recipient_id = ? ORDER BY created_at DESC LIMIT 30').all(recipientId) as Row[];
+    if (!recipientId || !await userOwnsRecipient(userId, recipientId)) { res.status(404).json({ error: 'Not found' }); return; }
+    const { rows } = await pool.query(
+      'SELECT id, care_recipient_id, mood, created_at FROM journal_entries WHERE care_recipient_id = $1 ORDER BY created_at DESC LIMIT 30',
+      [recipientId]
+    );
     res.json(rows.map(r => ({ id: r.id, care_recipient_id: r.care_recipient_id, mood: r.mood, created_at: r.created_at })));
   } catch (err) { console.error(err); res.status(500).json({ error: 'Internal server error' }); }
 });
 
-app.post('/api/journal', requireAuth, (req: Request, res: Response): void => {
+app.post('/api/journal', requireAuth, async (req: Request, res: Response): Promise<void> => {
   try {
     const userId = req.session.userId!;
     const { care_recipient_id, entry_text, mood } = req.body as { care_recipient_id?: number; entry_text?: string; mood?: string };
     if (!care_recipient_id) { res.status(400).json({ error: 'care_recipient_id required' }); return; }
-    if (!userOwnsRecipient(userId, Number(care_recipient_id))) { res.status(404).json({ error: 'Not found' }); return; }
+    if (!await userOwnsRecipient(userId, Number(care_recipient_id))) { res.status(404).json({ error: 'Not found' }); return; }
     const encrypted = entry_text ? encrypt(entry_text) : null;
     const now = new Date().toISOString();
-    const result = db.prepare('INSERT INTO journal_entries (user_id, care_recipient_id, content, mood, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)').run(userId, Number(care_recipient_id), encrypted, mood || null, now, now);
-    const row = db.prepare('SELECT id, care_recipient_id, mood, created_at FROM journal_entries WHERE id = ?').get(Number(result.lastInsertRowid)) as Row;
+    const { rows } = await pool.query(
+      'INSERT INTO journal_entries (user_id, care_recipient_id, content, mood, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id, care_recipient_id, mood, created_at',
+      [userId, Number(care_recipient_id), encrypted, mood || null, now, now]
+    );
+    const row = rows[0];
     res.json({ id: row.id, care_recipient_id: row.care_recipient_id, mood: row.mood, created_at: row.created_at });
   } catch (err) { console.error(err); res.status(500).json({ error: 'Internal server error' }); }
 });
 
-app.get('/api/journal/:id', requireAuth, (req: Request, res: Response): void => {
+app.get('/api/journal/:id', requireAuth, async (req: Request, res: Response): Promise<void> => {
   try {
     const userId = req.session.userId!;
     const id = Number(req.params.id);
-    const entry = db.prepare('SELECT * FROM journal_entries WHERE id = ?').get(id) as Row | undefined;
-    if (!entry || !userOwnsRecipient(userId, entry.care_recipient_id)) { res.status(404).json({ error: 'Not found' }); return; }
+    const { rows: er } = await pool.query('SELECT * FROM journal_entries WHERE id = $1', [id]);
+    const entry = er[0] as Row | undefined;
+    if (!entry || !await userOwnsRecipient(userId, entry.care_recipient_id)) { res.status(404).json({ error: 'Not found' }); return; }
     const text = entry.content ? decrypt(entry.content as string) : '';
     res.json({ id: entry.id, care_recipient_id: entry.care_recipient_id, mood: entry.mood, created_at: entry.created_at, entry_text: text });
   } catch (err) { console.error(err); res.status(500).json({ error: 'Internal server error' }); }
 });
 
 // ── Emergency contacts ────────────────────────────────────────────────────────
-app.get('/api/emergency-contacts', requireAuth, (req: Request, res: Response): void => {
+app.get('/api/emergency-contacts', requireAuth, async (req: Request, res: Response): Promise<void> => {
   try {
     const userId = req.session.userId!;
     const recipientId = Number(req.query.recipientId);
-    if (!recipientId || !userOwnsRecipient(userId, recipientId)) { res.status(404).json({ error: 'Not found' }); return; }
-    const rows = db.prepare('SELECT * FROM emergency_contacts WHERE care_recipient_id = ? ORDER BY is_primary DESC, name ASC').all(recipientId) as Row[];
+    if (!recipientId || !await userOwnsRecipient(userId, recipientId)) { res.status(404).json({ error: 'Not found' }); return; }
+    const { rows } = await pool.query(
+      'SELECT * FROM emergency_contacts WHERE care_recipient_id = $1 ORDER BY is_primary DESC, name ASC',
+      [recipientId]
+    );
     res.json(rows.map(fmtContact));
   } catch (err) { console.error(err); res.status(500).json({ error: 'Internal server error' }); }
 });
 
-app.post('/api/emergency-contacts', requireAuth, (req: Request, res: Response): void => {
+app.post('/api/emergency-contacts', requireAuth, async (req: Request, res: Response): Promise<void> => {
   try {
     const userId = req.session.userId!;
     const { care_recipient_id, name, relationship, phone, is_primary } = req.body as Record<string, string | number>;
     if (!care_recipient_id || !name) { res.status(400).json({ error: 'care_recipient_id and name required' }); return; }
     const recipientId = Number(care_recipient_id);
-    if (!userOwnsRecipient(userId, recipientId)) { res.status(404).json({ error: 'Not found' }); return; }
+    if (!await userOwnsRecipient(userId, recipientId)) { res.status(404).json({ error: 'Not found' }); return; }
     const now = new Date().toISOString();
-    if (is_primary) db.prepare('UPDATE emergency_contacts SET is_primary = 0, updated_at = ? WHERE care_recipient_id = ?').run(now, recipientId);
-    const result = db.prepare('INSERT INTO emergency_contacts (user_id, care_recipient_id, name, relationship, phone, is_primary, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(userId, recipientId, String(name), relationship ? String(relationship) : null, phone ? String(phone) : null, is_primary ? 1 : 0, now, now);
-    const row = db.prepare('SELECT * FROM emergency_contacts WHERE id = ?').get(Number(result.lastInsertRowid)) as Row;
-    res.json(fmtContact(row));
+    if (is_primary) await pool.query('UPDATE emergency_contacts SET is_primary = 0, updated_at = $1 WHERE care_recipient_id = $2', [now, recipientId]);
+    const { rows } = await pool.query(
+      'INSERT INTO emergency_contacts (user_id, care_recipient_id, name, relationship, phone, is_primary, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING *',
+      [userId, recipientId, String(name), relationship ? String(relationship) : null, phone ? String(phone) : null, is_primary ? 1 : 0, now, now]
+    );
+    res.json(fmtContact(rows[0]));
   } catch (err) { console.error(err); res.status(500).json({ error: 'Internal server error' }); }
 });
 
-app.put('/api/emergency-contacts/:id', requireAuth, (req: Request, res: Response): void => {
+app.put('/api/emergency-contacts/:id', requireAuth, async (req: Request, res: Response): Promise<void> => {
   try {
     const userId = req.session.userId!;
     const id = Number(req.params.id);
-    const contact = db.prepare('SELECT * FROM emergency_contacts WHERE id = ?').get(id) as Row | undefined;
-    if (!contact || !userOwnsRecipient(userId, contact.care_recipient_id)) { res.status(404).json({ error: 'Not found' }); return; }
+    const { rows: cor } = await pool.query('SELECT * FROM emergency_contacts WHERE id = $1', [id]);
+    const contact = cor[0] as Row | undefined;
+    if (!contact || !await userOwnsRecipient(userId, contact.care_recipient_id)) { res.status(404).json({ error: 'Not found' }); return; }
     const { name, relationship, phone, is_primary } = req.body as Record<string, string | number>;
     const now = new Date().toISOString();
-    if (is_primary) db.prepare('UPDATE emergency_contacts SET is_primary = 0, updated_at = ? WHERE care_recipient_id = ?').run(now, contact.care_recipient_id);
-    db.prepare('UPDATE emergency_contacts SET name = ?, relationship = ?, phone = ?, is_primary = ?, updated_at = ? WHERE id = ?').run(String(name), relationship ? String(relationship) : null, phone ? String(phone) : null, is_primary ? 1 : 0, now, id);
-    const row = db.prepare('SELECT * FROM emergency_contacts WHERE id = ?').get(id) as Row;
-    res.json(fmtContact(row));
+    if (is_primary) await pool.query('UPDATE emergency_contacts SET is_primary = 0, updated_at = $1 WHERE care_recipient_id = $2', [now, contact.care_recipient_id]);
+    await pool.query(
+      'UPDATE emergency_contacts SET name = $1, relationship = $2, phone = $3, is_primary = $4, updated_at = $5 WHERE id = $6',
+      [String(name), relationship ? String(relationship) : null, phone ? String(phone) : null, is_primary ? 1 : 0, now, id]
+    );
+    const { rows } = await pool.query('SELECT * FROM emergency_contacts WHERE id = $1', [id]);
+    res.json(fmtContact(rows[0]));
   } catch (err) { console.error(err); res.status(500).json({ error: 'Internal server error' }); }
 });
 
-app.delete('/api/emergency-contacts/:id', requireAuth, (req: Request, res: Response): void => {
+app.delete('/api/emergency-contacts/:id', requireAuth, async (req: Request, res: Response): Promise<void> => {
   try {
     const userId = req.session.userId!;
     const id = Number(req.params.id);
-    const contact = db.prepare('SELECT * FROM emergency_contacts WHERE id = ?').get(id) as Row | undefined;
-    if (!contact || !userOwnsRecipient(userId, contact.care_recipient_id)) { res.status(404).json({ error: 'Not found' }); return; }
-    db.prepare('DELETE FROM emergency_contacts WHERE id = ?').run(id);
+    const { rows: cor } = await pool.query('SELECT * FROM emergency_contacts WHERE id = $1', [id]);
+    const contact = cor[0] as Row | undefined;
+    if (!contact || !await userOwnsRecipient(userId, contact.care_recipient_id)) { res.status(404).json({ error: 'Not found' }); return; }
+    await pool.query('DELETE FROM emergency_contacts WHERE id = $1', [id]);
     res.json({ ok: true });
   } catch (err) { console.error(err); res.status(500).json({ error: 'Internal server error' }); }
 });
@@ -771,22 +843,32 @@ app.get('/api/resources', requireAuth, (_req: Request, res: Response): void => {
   res.json(RESOURCES.map(({ id, category, title, excerpt, readTime, isPremium }) => ({ id, category, title, excerpt, readTime, isPremium })));
 });
 
-app.get('/api/resources/:id', requireAuth, (req: Request, res: Response): void => {
+app.get('/api/resources/:id', requireAuth, async (req: Request, res: Response): Promise<void> => {
   try {
     const userId = req.session.userId!;
     const article = RESOURCES.find(r => r.id === req.params.id);
     if (!article) { res.status(404).json({ error: 'Article not found' }); return; }
-    const user = getUser(userId);
+    const user = await getUser(userId);
     if (!user) { res.status(401).json({ error: 'Not found' }); return; }
     if (user.subscription_status !== 'PREMIUM') {
       const sevenDaysAgo = new Date(Date.now() - 7 * 86400000).toISOString().split('T')[0];
-      const views = (db.prepare('SELECT COUNT(*) as count FROM article_views WHERE user_id = ? AND view_date >= ?').get(userId, sevenDaysAgo) as { count: number }).count;
+      const { rows: vr } = await pool.query(
+        'SELECT COUNT(*) as count FROM article_views WHERE user_id = $1 AND view_date >= $2',
+        [userId, sevenDaysAgo]
+      );
+      const views = parseInt(vr[0].count);
       if (views >= 3) { res.status(403).json({ error: 'Weekly article limit reached (3 per week on free plan)', code: 'PREMIUM_REQUIRED', remaining: 0 }); return; }
       const today = new Date().toISOString().split('T')[0];
       const now = new Date().toISOString();
-      db.prepare('INSERT OR IGNORE INTO article_views (user_id, article_id, view_date, created_at) VALUES (?, ?, ?, ?)').run(userId, article.id, today, now);
-      const newViews = (db.prepare('SELECT COUNT(*) as count FROM article_views WHERE user_id = ? AND view_date >= ?').get(userId, sevenDaysAgo) as { count: number }).count;
-      res.json({ ...article, remaining: Math.max(0, 3 - newViews) });
+      await pool.query(
+        'INSERT INTO article_views (user_id, article_id, view_date, created_at) VALUES ($1, $2, $3, $4) ON CONFLICT (user_id, article_id, view_date) DO NOTHING',
+        [userId, article.id, today, now]
+      );
+      const { rows: nvr } = await pool.query(
+        'SELECT COUNT(*) as count FROM article_views WHERE user_id = $1 AND view_date >= $2',
+        [userId, sevenDaysAgo]
+      );
+      res.json({ ...article, remaining: Math.max(0, 3 - parseInt(nvr[0].count)) });
       return;
     }
     res.json({ ...article, remaining: null });
@@ -794,23 +876,27 @@ app.get('/api/resources/:id', requireAuth, (req: Request, res: Response): void =
 });
 
 // ── Forum ─────────────────────────────────────────────────────────────────────
-app.get('/api/forum/posts', requireAuth, (req: Request, res: Response): void => {
+app.get('/api/forum/posts', requireAuth, async (req: Request, res: Response): Promise<void> => {
   try {
     const { category } = req.query as { category?: string };
-    const sql = category
-      ? `SELECT fp.*, u.email as user_email, (SELECT COUNT(*) FROM forum_replies WHERE post_id = fp.id) as reply_count FROM forum_posts fp JOIN users u ON u.id = fp.user_id WHERE fp.category = ? ORDER BY fp.created_at DESC`
-      : `SELECT fp.*, u.email as user_email, (SELECT COUNT(*) FROM forum_replies WHERE post_id = fp.id) as reply_count FROM forum_posts fp JOIN users u ON u.id = fp.user_id ORDER BY fp.created_at DESC`;
-    const posts = (category ? db.prepare(sql).all(category) : db.prepare(sql).all()) as Row[];
-    res.json(posts.map(p => ({ id: p.id, user_id: p.user_id, user_email: p.user_email, category: p.category, title: p.title, content: p.content, created_at: p.created_at, reply_count: p.reply_count })));
+    const base = `SELECT fp.*, u.email as user_email, (SELECT COUNT(*) FROM forum_replies WHERE post_id = fp.id)::INTEGER as reply_count FROM forum_posts fp JOIN users u ON u.id = fp.user_id`;
+    const result = category
+      ? await pool.query(`${base} WHERE fp.category = $1 ORDER BY fp.created_at DESC`, [category])
+      : await pool.query(`${base} ORDER BY fp.created_at DESC`);
+    res.json(result.rows.map(p => ({ id: p.id, user_id: p.user_id, user_email: p.user_email, category: p.category, title: p.title, content: p.content, created_at: p.created_at, reply_count: p.reply_count })));
   } catch (err) { console.error(err); res.status(500).json({ error: 'Internal server error' }); }
 });
 
-app.get('/api/forum/posts/:id', requireAuth, (req: Request, res: Response): void => {
+app.get('/api/forum/posts/:id', requireAuth, async (req: Request, res: Response): Promise<void> => {
   try {
     const id = Number(req.params.id);
-    const post = db.prepare('SELECT fp.*, u.email as user_email FROM forum_posts fp JOIN users u ON u.id = fp.user_id WHERE fp.id = ?').get(id) as Row | undefined;
+    const { rows: pr } = await pool.query('SELECT fp.*, u.email as user_email FROM forum_posts fp JOIN users u ON u.id = fp.user_id WHERE fp.id = $1', [id]);
+    const post = pr[0] as Row | undefined;
     if (!post) { res.status(404).json({ error: 'Post not found' }); return; }
-    const replies = db.prepare('SELECT fr.*, u.email as user_email FROM forum_replies fr JOIN users u ON u.id = fr.user_id WHERE fr.post_id = ? ORDER BY fr.created_at ASC').all(id) as Row[];
+    const { rows: replies } = await pool.query(
+      'SELECT fr.*, u.email as user_email FROM forum_replies fr JOIN users u ON u.id = fr.user_id WHERE fr.post_id = $1 ORDER BY fr.created_at ASC',
+      [id]
+    );
     res.json({
       post: { id: post.id, user_id: post.user_id, user_email: post.user_email, category: post.category, title: post.title, content: post.content, created_at: post.created_at },
       replies: replies.map(r => ({ id: r.id, post_id: r.post_id, user_id: r.user_id, user_email: r.user_email, content: r.content, created_at: r.created_at })),
@@ -818,66 +904,88 @@ app.get('/api/forum/posts/:id', requireAuth, (req: Request, res: Response): void
   } catch (err) { console.error(err); res.status(500).json({ error: 'Internal server error' }); }
 });
 
-app.post('/api/forum/posts', requireAuth, (req: Request, res: Response): void => {
+app.post('/api/forum/posts', requireAuth, async (req: Request, res: Response): Promise<void> => {
   try {
     const userId = req.session.userId!;
     const { category, title, content } = req.body as { category?: string; title?: string; content?: string };
     if (!category || !title || !content) { res.status(400).json({ error: 'category, title, and content required' }); return; }
     const now = new Date().toISOString();
-    const result = db.prepare('INSERT INTO forum_posts (user_id, category, title, content, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)').run(userId, category, title, content, now, now);
-    const post = db.prepare('SELECT fp.*, u.email as user_email FROM forum_posts fp JOIN users u ON u.id = fp.user_id WHERE fp.id = ?').get(Number(result.lastInsertRowid)) as Row;
+    const { rows: ins } = await pool.query(
+      'INSERT INTO forum_posts (user_id, category, title, content, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id',
+      [userId, category, title, content, now, now]
+    );
+    const { rows: pr } = await pool.query(
+      'SELECT fp.*, u.email as user_email FROM forum_posts fp JOIN users u ON u.id = fp.user_id WHERE fp.id = $1',
+      [ins[0].id]
+    );
+    const post = pr[0];
     res.json({ id: post.id, user_id: post.user_id, user_email: post.user_email, category: post.category, title: post.title, content: post.content, created_at: post.created_at, reply_count: 0 });
   } catch (err) { console.error(err); res.status(500).json({ error: 'Internal server error' }); }
 });
 
-app.post('/api/forum/posts/:id/replies', requireAuth, (req: Request, res: Response): void => {
+app.post('/api/forum/posts/:id/replies', requireAuth, async (req: Request, res: Response): Promise<void> => {
   try {
     const userId = req.session.userId!;
     const postId = Number(req.params.id);
     const { content } = req.body as { content?: string };
     if (!content) { res.status(400).json({ error: 'content required' }); return; }
-    const post = db.prepare('SELECT id FROM forum_posts WHERE id = ?').get(postId);
-    if (!post) { res.status(404).json({ error: 'Post not found' }); return; }
+    const { rows: pcheck } = await pool.query('SELECT id FROM forum_posts WHERE id = $1', [postId]);
+    if (!pcheck[0]) { res.status(404).json({ error: 'Post not found' }); return; }
     const now = new Date().toISOString();
-    const result = db.prepare('INSERT INTO forum_replies (post_id, user_id, content, created_at, updated_at) VALUES (?, ?, ?, ?, ?)').run(postId, userId, content, now, now);
-    const reply = db.prepare('SELECT fr.*, u.email as user_email FROM forum_replies fr JOIN users u ON u.id = fr.user_id WHERE fr.id = ?').get(Number(result.lastInsertRowid)) as Row;
+    const { rows: ins } = await pool.query(
+      'INSERT INTO forum_replies (post_id, user_id, content, created_at, updated_at) VALUES ($1, $2, $3, $4, $5) RETURNING id',
+      [postId, userId, content, now, now]
+    );
+    const { rows: rr } = await pool.query(
+      'SELECT fr.*, u.email as user_email FROM forum_replies fr JOIN users u ON u.id = fr.user_id WHERE fr.id = $1',
+      [ins[0].id]
+    );
+    const reply = rr[0];
     res.json({ id: reply.id, post_id: reply.post_id, user_id: reply.user_id, user_email: reply.user_email, content: reply.content, created_at: reply.created_at });
   } catch (err) { console.error(err); res.status(500).json({ error: 'Internal server error' }); }
 });
 
 // ── Self-care checkins ────────────────────────────────────────────────────────
-app.get('/api/self-care', requireAuth, (req: Request, res: Response): void => {
+app.get('/api/self-care', requireAuth, async (req: Request, res: Response): Promise<void> => {
   try {
     const userId = req.session.userId!;
     const limit = Number(req.query.limit) || 14;
-    const rows = db.prepare('SELECT * FROM self_care_checkins WHERE user_id = ? ORDER BY created_at DESC LIMIT ?').all(userId, limit) as Row[];
+    const { rows } = await pool.query(
+      'SELECT * FROM self_care_checkins WHERE user_id = $1 ORDER BY created_at DESC LIMIT $2',
+      [userId, limit]
+    );
     res.json(rows.map(fmtCheckin));
   } catch (err) { console.error(err); res.status(500).json({ error: 'Internal server error' }); }
 });
 
-app.post('/api/self-care', requireAuth, (req: Request, res: Response): void => {
+app.post('/api/self-care', requireAuth, async (req: Request, res: Response): Promise<void> => {
   try {
     const userId = req.session.userId!;
     const { sleep_hours, stress_level, self_care_note } = req.body as { sleep_hours?: number; stress_level?: number; self_care_note?: string };
     const now = new Date().toISOString();
-    const result = db.prepare('INSERT INTO self_care_checkins (user_id, sleep_hours, stress_level, self_care_note, created_at) VALUES (?, ?, ?, ?, ?)').run(userId, sleep_hours ?? null, stress_level ?? null, self_care_note || null, now);
-    const row = db.prepare('SELECT * FROM self_care_checkins WHERE id = ?').get(Number(result.lastInsertRowid)) as Row;
-    res.json(fmtCheckin(row));
+    const { rows } = await pool.query(
+      'INSERT INTO self_care_checkins (user_id, sleep_hours, stress_level, self_care_note, created_at) VALUES ($1, $2, $3, $4, $5) RETURNING *',
+      [userId, sleep_hours ?? null, stress_level ?? null, self_care_note || null, now]
+    );
+    res.json(fmtCheckin(rows[0]));
   } catch (err) { console.error(err); res.status(500).json({ error: 'Internal server error' }); }
 });
 
 // ── Local resource finder ─────────────────────────────────────────────────────
-app.get('/api/local', requireAuth, (req: Request, res: Response): void => {
+app.get('/api/local', requireAuth, async (req: Request, res: Response): Promise<void> => {
   try {
     const userId = req.session.userId!;
-    const user = getUser(userId);
+    const user = await getUser(userId);
     if (!user) { res.status(401).json({ error: 'Not found' }); return; }
     const { zip, category } = req.query as { zip?: string; category?: string };
     if (user.subscription_status !== 'PREMIUM') {
       const thisMonth = new Date().toISOString().slice(0, 7);
-      const searches = (db.prepare('SELECT COUNT(*) as count FROM local_searches WHERE user_id = ? AND search_month = ?').get(userId, thisMonth) as { count: number }).count;
-      if (searches >= 3) { res.status(403).json({ error: 'Monthly search limit reached (3 per month on free plan)', code: 'PREMIUM_REQUIRED', remaining: 0 }); return; }
-      db.prepare('INSERT INTO local_searches (user_id, search_month, created_at) VALUES (?, ?, ?)').run(userId, thisMonth, new Date().toISOString());
+      const { rows: sr } = await pool.query(
+        'SELECT COUNT(*) as count FROM local_searches WHERE user_id = $1 AND search_month = $2',
+        [userId, thisMonth]
+      );
+      if (parseInt(sr[0].count) >= 3) { res.status(403).json({ error: 'Monthly search limit reached (3 per month on free plan)', code: 'PREMIUM_REQUIRED', remaining: 0 }); return; }
+      await pool.query('INSERT INTO local_searches (user_id, search_month, created_at) VALUES ($1, $2, $3)', [userId, thisMonth, new Date().toISOString()]);
     }
     let providers = LOCAL_PROVIDERS;
     if (category) providers = providers.filter(p => p.category === category);
@@ -891,10 +999,10 @@ app.get('/api/local', requireAuth, (req: Request, res: Response): void => {
 });
 
 // ── Recipes / meals ───────────────────────────────────────────────────────────
-app.get('/api/recipes', requireAuth, (req: Request, res: Response): void => {
+app.get('/api/recipes', requireAuth, async (req: Request, res: Response): Promise<void> => {
   try {
     const userId = req.session.userId!;
-    const user = getUser(userId);
+    const user = await getUser(userId);
     if (!user) { res.status(401).json({ error: 'Not found' }); return; }
     if (user.subscription_status !== 'PREMIUM') { res.status(403).json({ error: 'Meal planning requires a premium subscription', code: 'PREMIUM_REQUIRED' }); return; }
     const { condition } = req.query as { condition?: string };
@@ -905,9 +1013,9 @@ app.get('/api/recipes', requireAuth, (req: Request, res: Response): void => {
 });
 
 // ── Admin ─────────────────────────────────────────────────────────────────────
-app.get('/api/admin/users', requireAdmin, (_req: Request, res: Response): void => {
+app.get('/api/admin/users', requireAdmin, async (_req: Request, res: Response): Promise<void> => {
   try {
-    const users = db.prepare('SELECT * FROM users ORDER BY created_at DESC').all() as Row[];
+    const { rows: users } = await pool.query('SELECT * FROM users ORDER BY created_at DESC');
     res.json(users.map(u => ({
       id: u.id, email: u.email,
       role: u.role === 'ADMIN' ? 'admin' : 'caregiver',
@@ -918,18 +1026,23 @@ app.get('/api/admin/users', requireAdmin, (_req: Request, res: Response): void =
   } catch (err) { console.error(err); res.status(500).json({ error: 'Internal server error' }); }
 });
 
-app.put('/api/admin/users/:id/subscription', requireAdmin, (req: Request, res: Response): void => {
+app.put('/api/admin/users/:id/subscription', requireAdmin, async (req: Request, res: Response): Promise<void> => {
   try {
     const { status } = req.body as { status?: string };
     if (!status || !['free', 'premium'].includes(status)) { res.status(400).json({ error: 'status must be free or premium' }); return; }
-    db.prepare('UPDATE users SET subscription_status = ?, updated_at = ? WHERE id = ?').run(status === 'premium' ? 'PREMIUM' : 'FREE', new Date().toISOString(), Number(req.params.id));
+    await pool.query(
+      'UPDATE users SET subscription_status = $1, updated_at = $2 WHERE id = $3',
+      [status === 'premium' ? 'PREMIUM' : 'FREE', new Date().toISOString(), Number(req.params.id)]
+    );
     res.json({ ok: true });
   } catch (err) { console.error(err); res.status(500).json({ error: 'Internal server error' }); }
 });
 
-app.get('/api/admin/audit-log', requireAdmin, (_req: Request, res: Response): void => {
+app.get('/api/admin/audit-log', requireAdmin, async (_req: Request, res: Response): Promise<void> => {
   try {
-    const logs = db.prepare('SELECT al.*, u.email as user_email FROM audit_log al LEFT JOIN users u ON u.id = al.user_id ORDER BY al.created_at DESC LIMIT 100').all() as Row[];
+    const { rows: logs } = await pool.query(
+      'SELECT al.*, u.email as user_email FROM audit_log al LEFT JOIN users u ON u.id = al.user_id ORDER BY al.created_at DESC LIMIT 100'
+    );
     res.json(logs.map(l => ({
       id: l.id, user_id: l.user_id, user_email: l.user_email ?? null,
       action: l.action, resource: l.resource, ip_address: l.ip_address, created_at: l.created_at,
@@ -937,24 +1050,25 @@ app.get('/api/admin/audit-log', requireAdmin, (_req: Request, res: Response): vo
   } catch (err) { console.error(err); res.status(500).json({ error: 'Internal server error' }); }
 });
 
-app.get('/api/admin/stats', requireAdmin, (_req: Request, res: Response): void => {
+app.get('/api/admin/stats', requireAdmin, async (_req: Request, res: Response): Promise<void> => {
   try {
-    const total   = (db.prepare('SELECT COUNT(*) as count FROM users').get() as { count: number }).count;
-    const premium = (db.prepare("SELECT COUNT(*) as count FROM users WHERE subscription_status = 'PREMIUM'").get() as { count: number }).count;
-    const since   = new Date(Date.now() - 86400000).toISOString();
-    const dau     = (db.prepare('SELECT COUNT(*) as count FROM users WHERE last_login >= ?').get(since) as { count: number }).count;
-    res.json({ total_users: total, premium_users: premium, dau });
+    const { rows: t } = await pool.query('SELECT COUNT(*) as count FROM users');
+    const { rows: p } = await pool.query("SELECT COUNT(*) as count FROM users WHERE subscription_status = 'PREMIUM'");
+    const since = new Date(Date.now() - 86400000).toISOString();
+    const { rows: d } = await pool.query('SELECT COUNT(*) as count FROM users WHERE last_login >= $1', [since]);
+    res.json({ total_users: parseInt(t[0].count), premium_users: parseInt(p[0].count), dau: parseInt(d[0].count) });
   } catch (err) { console.error(err); res.status(500).json({ error: 'Internal server error' }); }
 });
 
 // ── Settings ──────────────────────────────────────────────────────────────────
-app.put('/api/settings/profile', requireAuth, (req: Request, res: Response): void => {
+app.put('/api/settings/profile', requireAuth, async (req: Request, res: Response): Promise<void> => {
   try {
     const userId = req.session.userId!;
     const { email } = req.body as { email?: string };
     if (!email) { res.status(400).json({ error: 'Email required' }); return; }
-    db.prepare('UPDATE users SET email = ?, updated_at = ? WHERE id = ?').run(email.toLowerCase(), new Date().toISOString(), userId);
-    const user = db.prepare('SELECT * FROM users WHERE id = ?').get(userId) as Row;
+    await pool.query('UPDATE users SET email = $1, updated_at = $2 WHERE id = $3', [email.toLowerCase(), new Date().toISOString(), userId]);
+    const { rows } = await pool.query('SELECT * FROM users WHERE id = $1', [userId]);
+    const user = rows[0];
     req.session.userEmail = user.email;
     res.json({ user: fmtUser(user) });
   } catch (err) { console.error(err); res.status(500).json({ error: 'Internal server error' }); }
@@ -965,63 +1079,64 @@ app.put('/api/settings/password', requireAuth, async (req: Request, res: Respons
     const userId = req.session.userId!;
     const { current_password, new_password } = req.body as { current_password?: string; new_password?: string };
     if (!current_password || !new_password || new_password.length < 8) { res.status(400).json({ error: 'current_password and new_password (min 8 chars) required' }); return; }
-    const user = getUser(userId);
+    const user = await getUser(userId);
     if (!user) { res.status(401).json({ error: 'Not found' }); return; }
     const valid = await bcrypt.compare(current_password, user.password_hash);
     if (!valid) { res.status(401).json({ error: 'Current password is incorrect' }); return; }
     const hash = await bcrypt.hash(new_password, 10);
-    db.prepare('UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?').run(hash, new Date().toISOString(), userId);
+    await pool.query('UPDATE users SET password_hash = $1, updated_at = $2 WHERE id = $3', [hash, new Date().toISOString(), userId]);
     audit(userId, 'password_change', 'users', 'settings');
     res.json({ ok: true });
   } catch (err) { console.error(err); res.status(500).json({ error: 'Internal server error' }); }
 });
 
 // ── After & Beyond: archive + export ─────────────────────────────────────────
-app.post('/api/care-recipients/:id/archive', requireAuth, (req: Request, res: Response): void => {
+app.post('/api/care-recipients/:id/archive', requireAuth, async (req: Request, res: Response): Promise<void> => {
   try {
     const userId = req.session.userId!;
-    const user = getUser(userId);
+    const user = await getUser(userId);
     if (!user) { res.status(401).json({ error: 'Not found' }); return; }
     if (user.subscription_status !== 'PREMIUM') { res.status(403).json({ error: 'Archive feature requires Premium.', code: 'PREMIUM_REQUIRED' }); return; }
     const id = Number(req.params.id);
-    if (!userOwnsRecipient(userId, id)) { res.status(404).json({ error: 'Not found' }); return; }
+    if (!await userOwnsRecipient(userId, id)) { res.status(404).json({ error: 'Not found' }); return; }
     const { confirm_name } = req.body as { confirm_name?: string };
-    const recipient = db.prepare('SELECT * FROM care_recipients WHERE id = ?').get(id) as Row | undefined;
+    const { rows: rr } = await pool.query('SELECT * FROM care_recipients WHERE id = $1', [id]);
+    const recipient = rr[0] as Row | undefined;
     if (!recipient) { res.status(404).json({ error: 'Not found' }); return; }
     if (!confirm_name || confirm_name.trim().toLowerCase() !== recipient.name.trim().toLowerCase()) {
       res.status(400).json({ error: 'Name confirmation does not match. Please type the exact name to confirm.' }); return;
     }
     const now = new Date().toISOString();
-    db.prepare('UPDATE care_recipients SET archived = 1, archived_at = ?, updated_at = ? WHERE id = ?').run(now, now, id);
+    await pool.query('UPDATE care_recipients SET archived = 1, archived_at = $1, updated_at = $2 WHERE id = $3', [now, now, id]);
     audit(userId, 'care_record_archived', `care_recipients:${id}`, req.ip || 'unknown');
     res.json({ ok: true, archived_at: now });
   } catch (err) { console.error(err); res.status(500).json({ error: 'Internal server error' }); }
 });
 
-app.get('/api/care-record/export', requireAuth, (req: Request, res: Response): void => {
+app.get('/api/care-record/export', requireAuth, async (req: Request, res: Response): Promise<void> => {
   try {
     const userId = req.session.userId!;
-    const user = getUser(userId);
+    const user = await getUser(userId);
     if (!user) { res.status(401).json({ error: 'Not found' }); return; }
     if (user.subscription_status !== 'PREMIUM') { res.status(403).json({ error: 'Export requires Premium.', code: 'PREMIUM_REQUIRED' }); return; }
-    const recipients = db.prepare('SELECT * FROM care_recipients WHERE user_id = ?').all(userId) as Row[];
-    const exportData = recipients.map(r => {
-      const meds = db.prepare('SELECT * FROM medications WHERE care_recipient_id = ?').all(r.id) as Row[];
-      const appts = db.prepare('SELECT * FROM appointments WHERE care_recipient_id = ?').all(r.id) as Row[];
-      const contacts = db.prepare('SELECT * FROM emergency_contacts WHERE care_recipient_id = ?').all(r.id) as Row[];
-      const journalCount = (db.prepare('SELECT COUNT(*) as count FROM journal_entries WHERE care_recipient_id = ?').get(r.id) as { count: number }).count;
+    const { rows: recipients } = await pool.query('SELECT * FROM care_recipients WHERE user_id = $1', [userId]);
+    const exportData = await Promise.all(recipients.map(async (r: Row) => {
+      const { rows: meds }     = await pool.query('SELECT * FROM medications WHERE care_recipient_id = $1', [r.id]);
+      const { rows: appts }    = await pool.query('SELECT * FROM appointments WHERE care_recipient_id = $1', [r.id]);
+      const { rows: contacts } = await pool.query('SELECT * FROM emergency_contacts WHERE care_recipient_id = $1', [r.id]);
+      const { rows: jc }       = await pool.query('SELECT COUNT(*) as count FROM journal_entries WHERE care_recipient_id = $1', [r.id]);
       return {
         name: r.name,
         date_of_birth: r.date_of_birth ?? null,
         conditions: parseConditions(r.conditions),
         created_at: r.created_at,
         archived: !!r.archived,
-        medications: meds.map(m => ({ name: m.name, dosage: m.dosage, frequency: m.frequency, refill_date: m.refill_date, notes: m.notes })),
-        appointments: appts.map(a => ({ title: a.title, datetime: a.scheduled_at, location: a.location, provider: a.provider, notes: a.notes })),
-        emergency_contacts: contacts.map(c => ({ name: c.name, relationship: c.relationship, phone: c.phone, is_primary: !!c.is_primary })),
-        journal_entry_count: journalCount,
+        medications: meds.map((m: Row) => ({ name: m.name, dosage: m.dosage, frequency: m.frequency, refill_date: m.refill_date, notes: m.notes })),
+        appointments: appts.map((a: Row) => ({ title: a.title, datetime: a.scheduled_at, location: a.location, provider: a.provider, notes: a.notes })),
+        emergency_contacts: contacts.map((c: Row) => ({ name: c.name, relationship: c.relationship, phone: c.phone, is_primary: !!c.is_primary })),
+        journal_entry_count: parseInt(jc[0].count),
       };
-    });
+    }));
     res.setHeader('Content-Disposition', 'attachment; filename="care-record-export.json"');
     res.json({ exported_at: new Date().toISOString(), caregiver_email: user.email, records: exportData });
   } catch (err) { console.error(err); res.status(500).json({ error: 'Internal server error' }); }
@@ -1058,10 +1173,8 @@ app.use((err: Error, _req: Request, res: Response, _next: NextFunction) => {
 });
 
 // ── Start ─────────────────────────────────────────────────────────────────────
-try {
-  seedDatabase();
-} catch (err) {
-  console.error('Seed failed (non-fatal):', err);
-}
-
-app.listen(PORT, '0.0.0.0', () => console.error('Server running on port ' + PORT));
+(async () => {
+  await initSchema();
+  await seedDatabase();
+  app.listen(PORT, '0.0.0.0', () => console.log(`Ready2Care API running on port ${PORT}`));
+})().catch(err => { console.error('Fatal startup error:', err); });

@@ -1,3 +1,6 @@
+// ── Load .env before anything else ────────────────────────────────────────────
+import 'dotenv/config';
+
 // ── Crash guards — very first code, before any imports ────────────────────────
 process.on('uncaughtException', (err) => { console.error('UNCAUGHT EXCEPTION:', err); });
 process.on('unhandledRejection', (reason) => { console.error('UNHANDLED REJECTION:', reason); });
@@ -14,6 +17,33 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import fs from 'node:fs';
 import sqliteWasm from 'node-sqlite3-wasm';
+import nodemailer from 'nodemailer';
+
+// ── Nodemailer transporter (reads from .env / process.env) ────────────────────
+const transporter = nodemailer.createTransport({
+  host: process.env.SMTP_HOST,
+  port: Number(process.env.SMTP_PORT) || 465,
+  secure: true,
+  auth: {
+    user: process.env.SMTP_USER,
+    pass: process.env.SMTP_PASS,
+  },
+});
+
+// ── Email helper ──────────────────────────────────────────────────────────────
+async function sendEmail(to: string, subject: string, html: string) {
+  try {
+    await transporter.sendMail({
+      from: `"Ready2Care" <${process.env.SMTP_USER}>`,
+      to,
+      subject,
+      html
+    });
+    console.log('Email sent to', to);
+  } catch (err) {
+    console.error('Email send failed:', err);
+  }
+}
 
 // ── Session type augmentation ─────────────────────────────────────────────────
 declare module 'express-session' {
@@ -564,7 +594,7 @@ function issueRefreshToken(userId: number, res: Response): void {
 // ── Auth routes ───────────────────────────────────────────────────────────────
 app.post('/api/auth/signup', authRateLimit, async (req: Request, res: Response): Promise<void> => {
   try {
-    const { email, password } = req.body as { email?: string; password?: string };
+    const { email, password, name } = req.body as { email?: string; password?: string; name?: string };
     if (!email || !password || password.length < 8) { res.status(400).json({ error: 'Email and password (min 8 chars) required' }); return; }
     const existing = db.prepare('SELECT id FROM users WHERE email = ?').get(email.toLowerCase());
     if (existing) { res.status(409).json({ error: 'An account with that email already exists' }); return; }
@@ -577,6 +607,12 @@ app.post('/api/auth/signup', authRateLimit, async (req: Request, res: Response):
     req.session.role = 'caregiver';
     issueRefreshToken(user.id, res);
     audit(user.id, 'signup', 'users', req.ip || 'unknown');
+    await sendEmail(email, 'Welcome to Ready2Care', `
+  <h2>Welcome to Ready2Care</h2>
+  <p>Hi ${name || 'there'},</p>
+  <p>Your account is ready. Sign in at https://ready2care.cloud</p>
+  <p>The Ready2Care Team</p>
+`);
     res.json({ user: fmtUser(sanitizeUser(user)) });
   } catch (err) { console.error('signup error:', err); res.status(500).json({ error: 'Internal server error' }); }
 });

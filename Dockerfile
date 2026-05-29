@@ -27,6 +27,9 @@ COPY --from=frontend-builder /app/frontend/dist ./public
 # server.ts resolves __dirname/../data = /app/backend/dist/../data = /app/backend/data
 RUN mkdir -p /app/backend/data
 
+# Copy .env so SMTP credentials are available at runtime
+COPY backend/.env .env
+
 EXPOSE 8080
 ENV PORT=8080
 ENV NODE_ENV=production

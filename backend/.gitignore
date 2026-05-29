@@ -1,0 +1,13 @@
+# Environment secrets — never commit
+.env
+.env.*
+!.env.example
+
+# Build output
+dist/
+
+# Runtime data
+data/
+
+# Dependencies
+node_modules/

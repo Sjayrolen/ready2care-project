@@ -12,16 +12,19 @@
 		"node": ">=18.0.0"
 	},
 	"dependencies": {
+		"@types/nodemailer": "^8.0.0",
 		"bcryptjs": "^2.4.3",
-		"better-sqlite3": "^9.6.0",
 		"cookie-parser": "^1.4.7",
 		"cors": "^2.8.5",
+		"dotenv": "^17.4.2",
 		"express": "^5.1.0",
 		"express-rate-limit": "^7.5.0",
 		"express-session": "^1.18.1",
 		"helmet": "^8.0.0",
 		"jsonwebtoken": "^9.0.2",
 		"node-sqlite3-wasm": "^0.8.57",
+		"nodemailer": "^8.0.9",
+		"pg": "^8.13.0",
 		"typescript": "^5.8.3"
 	},
 	"devDependencies": {
