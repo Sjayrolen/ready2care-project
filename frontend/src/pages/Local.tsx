@@ -49,7 +49,7 @@ export default function Local() {
 
   return (
     <>
-      <Helmet><title>Local Resources | Care Compliance</title></Helmet>
+      <Helmet><title>Local Resources | Ready2Care</title></Helmet>
       <div className="max-w-3xl mx-auto">
         <div className="flex items-center justify-between mb-6">
           <h1 className="text-3xl font-semibold" style={{ fontFamily: 'Fraunces, Georgia, serif', color: '#2D1F2E', letterSpacing: '-0.02em' }}>Local Resources</h1>

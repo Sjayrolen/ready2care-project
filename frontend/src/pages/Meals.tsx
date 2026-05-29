@@ -39,7 +39,7 @@ export default function Meals() {
   if (!isPremium) {
     return (
       <>
-        <Helmet><title>Meal Planning | Care Compliance</title></Helmet>
+        <Helmet><title>Meal Planning | Ready2Care</title></Helmet>
         <div className="max-w-3xl mx-auto">
           <h1 className="text-3xl font-semibold mb-6" style={{ fontFamily: 'Fraunces, Georgia, serif', color: '#2D1F2E', letterSpacing: '-0.02em' }}>Meal Planning</h1>
           <div className="bg-white rounded-xl p-8 shadow-card text-center relative overflow-hidden" style={{ filter: 'blur(1px)', pointerEvents: 'none', userSelect: 'none' }}>
@@ -53,7 +53,7 @@ export default function Meals() {
 
   return (
     <>
-      <Helmet><title>Meal Planning | Care Compliance</title></Helmet>
+      <Helmet><title>Meal Planning | Ready2Care</title></Helmet>
       <div className="max-w-3xl mx-auto">
         <h1 className="text-3xl font-semibold mb-6" style={{ fontFamily: 'Fraunces, Georgia, serif', color: '#2D1F2E', letterSpacing: '-0.02em' }}>Meal Planning</h1>
 

@@ -102,7 +102,7 @@ export default function Support() {
 
   return (
     <>
-      <Helmet><title>Emotional Support | Care Compliance</title></Helmet>
+      <Helmet><title>Emotional Support | Ready2Care</title></Helmet>
       <div className="max-w-3xl mx-auto">
         <h1 className="text-3xl font-semibold mb-6" style={{ fontFamily: 'Fraunces, Georgia, serif', color: '#2D1F2E', letterSpacing: '-0.02em' }}>Emotional Support</h1>
 

@@ -357,7 +357,7 @@ export default function AfterBeyond() {
   if (archivedName) {
     return (
       <>
-        <Helmet><title>After & Beyond | Care Compliance</title></Helmet>
+        <Helmet><title>After & Beyond | Ready2Care</title></Helmet>
         <div className="max-w-2xl mx-auto">
           <ArchiveComplete name={archivedName} />
         </div>
@@ -370,7 +370,7 @@ export default function AfterBeyond() {
 
   return (
     <>
-      <Helmet><title>After & Beyond | Care Compliance</title></Helmet>
+      <Helmet><title>After & Beyond | Ready2Care</title></Helmet>
 
       {/* Archive modal */}
       {showArchiveModal && selectedRecipient && (

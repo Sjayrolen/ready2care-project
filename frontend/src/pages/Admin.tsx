@@ -46,7 +46,7 @@ export default function Admin() {
 
   return (
     <>
-      <Helmet><title>Admin | Care Compliance</title></Helmet>
+      <Helmet><title>Admin | Ready2Care</title></Helmet>
       <div className="max-w-4xl mx-auto">
         <h1 className="text-3xl font-semibold mb-6" style={{ fontFamily: 'Fraunces, Georgia, serif', color: '#2D1F2E', letterSpacing: '-0.02em' }}>Admin Dashboard</h1>
 

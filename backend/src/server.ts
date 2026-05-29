@@ -12,7 +12,7 @@ import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import fs from 'node:fs';
-import Database from 'better-sqlite3';
+import sqliteWasm from 'node-sqlite3-wasm';
 
 // ── Session type augmentation ─────────────────────────────────────────────────
 declare module 'express-session' {
@@ -26,10 +26,10 @@ declare module 'express-session' {
 // ── Constants ─────────────────────────────────────────────────────────────────
 const PORT = Number(process.env.PORT) || 4100;
 const ENCRYPTION_KEY = crypto.scryptSync(
-  process.env.ENCRYPTION_KEY || 'dev-carecompliance-enc-key',
-  'carecompliance-fixed-salt-v1', 32
+  process.env.ENCRYPTION_KEY || 'dev-ready2care-enc-key',
+  'ready2care-fixed-salt-v1', 32
 );
-const SESSION_SECRET = process.env.SESSION_SECRET || 'carecompliance-session-secret-dev';
+const SESSION_SECRET = process.env.SESSION_SECRET || 'ready2care-session-secret-dev';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
@@ -37,17 +37,45 @@ const __dirname = path.dirname(__filename);
 const dbDir = path.join(__dirname, '../data');
 fs.mkdirSync(dbDir, { recursive: true });
 
-let db: Database.Database;
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+let db: any;
+const { Database: SQLiteDB } = sqliteWasm;
 try {
-  db = new Database(path.join(dbDir, 'app.db'));
-  db.exec('PRAGMA journal_mode = WAL');
-  db.exec('PRAGMA foreign_keys = ON');
+  db = new SQLiteDB(path.join(dbDir, 'app.db'));
+  try { db.exec('PRAGMA journal_mode = WAL'); } catch { /* wasm may skip WAL */ }
+  try { db.exec('PRAGMA foreign_keys = ON'); } catch { /* non-fatal */ }
   console.log('SQLite opened:', path.join(dbDir, 'app.db'));
 } catch (err) {
   console.error('Failed to open SQLite file, using in-memory fallback:', err);
-  db = new Database(':memory:');
-  db.exec('PRAGMA journal_mode = WAL');
-  db.exec('PRAGMA foreign_keys = ON');
+  db = new SQLiteDB(':memory:');
+  try { db.exec('PRAGMA journal_mode = WAL'); } catch { /* wasm may skip WAL */ }
+  try { db.exec('PRAGMA foreign_keys = ON'); } catch { /* non-fatal */ }
+}
+
+// ── node-sqlite3-wasm compat shim ─────────────────────────────────────────────
+// node-sqlite3-wasm stmt methods take a single BindValues arg (array/object).
+// The rest of this file uses better-sqlite3's spread-arg style: stmt.run(a, b, c).
+// Patch db.prepare() once here so every call site works without modification.
+{
+  const _origPrep = db.prepare.bind(db) as (sql: string) => any;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  db.prepare = (sql: string): any => {
+    const stmt = _origPrep(sql);
+    // Convert spread args → array; pass through if already an array (or empty)
+    const a2arr = (...args: unknown[]) =>
+      args.length === 0 ? [] :
+      (args.length === 1 && Array.isArray(args[0])) ? args[0] as unknown[] :
+      args;
+    return {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      run:  (...args: unknown[]) => stmt.run(a2arr(...args) as any),
+      // null → undefined to match better-sqlite3 behaviour
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      get:  (...args: unknown[]) => stmt.get(a2arr(...args) as any) ?? undefined,
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      all:  (...args: unknown[]) => stmt.all(a2arr(...args) as any),
+    };
+  };
 }
 
 // ── Schema ────────────────────────────────────────────────────────────────────

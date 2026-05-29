@@ -40,7 +40,7 @@ export default function Legal() {
   if (!isPremium) {
     return (
       <>
-        <Helmet><title>Legal Tools | Care Compliance</title></Helmet>
+        <Helmet><title>Legal Tools | Ready2Care</title></Helmet>
         <div className="max-w-3xl mx-auto">
           <h1 className="text-3xl font-semibold mb-6" style={{ fontFamily: 'Fraunces, Georgia, serif', color: '#2D1F2E', letterSpacing: '-0.02em' }}>Legal Tools</h1>
           <div className="bg-white rounded-xl p-8 shadow-card text-center relative" style={{ filter: 'blur(1px)', pointerEvents: 'none', userSelect: 'none' }}>
@@ -56,7 +56,7 @@ export default function Legal() {
 
   return (
     <>
-      <Helmet><title>Legal Tools | Care Compliance</title></Helmet>
+      <Helmet><title>Legal Tools | Ready2Care</title></Helmet>
       <div className="max-w-3xl mx-auto space-y-8">
         <h1 className="text-3xl font-semibold" style={{ fontFamily: 'Fraunces, Georgia, serif', color: '#2D1F2E', letterSpacing: '-0.02em' }}>Legal Tools</h1>
 

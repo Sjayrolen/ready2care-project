@@ -24,10 +24,10 @@ declare module 'express-session' {
 // ── Constants ─────────────────────────────────────────────────────────────────
 const PORT = process.env.PORT ?? 4100;
 const ENCRYPTION_KEY = crypto.scryptSync(
-  process.env.ENCRYPTION_KEY || 'dev-carecompliance-enc-key',
-  'carecompliance-fixed-salt-v1', 32
+  process.env.ENCRYPTION_KEY || 'dev-ready2care-enc-key',
+  'ready2care-fixed-salt-v1', 32
 );
-const SESSION_SECRET = process.env.SESSION_SECRET || 'carecompliance-session-secret-dev';
+const SESSION_SECRET = process.env.SESSION_SECRET || 'ready2care-session-secret-dev';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 

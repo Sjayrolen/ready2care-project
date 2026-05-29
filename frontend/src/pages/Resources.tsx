@@ -51,7 +51,7 @@ export default function Resources() {
 
   return (
     <>
-      <Helmet><title>Resource Library | Care Compliance</title></Helmet>
+      <Helmet><title>Resource Library | Ready2Care</title></Helmet>
       <div className="max-w-3xl mx-auto relative">
         <div className="flex items-center justify-between mb-6">
           <h1 className="text-3xl font-semibold" style={{ fontFamily: 'Fraunces, Georgia, serif', color: '#2D1F2E', letterSpacing: '-0.02em' }}>Resource Library</h1>
