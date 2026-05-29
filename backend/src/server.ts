@@ -12,7 +12,7 @@ import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import fs from 'node:fs';
-import { DatabaseSync } from 'node:sqlite';
+import Database from 'better-sqlite3';
 
 // ── Session type augmentation ─────────────────────────────────────────────────
 declare module 'express-session' {
@@ -37,15 +37,15 @@ const __dirname = path.dirname(__filename);
 const dbDir = path.join(__dirname, '../data');
 fs.mkdirSync(dbDir, { recursive: true });
 
-let db: DatabaseSync;
+let db: Database.Database;
 try {
-  db = new DatabaseSync(path.join(dbDir, 'app.db'));
+  db = new Database(path.join(dbDir, 'app.db'));
   db.exec('PRAGMA journal_mode = WAL');
   db.exec('PRAGMA foreign_keys = ON');
   console.log('SQLite opened:', path.join(dbDir, 'app.db'));
 } catch (err) {
   console.error('Failed to open SQLite file, using in-memory fallback:', err);
-  db = new DatabaseSync(':memory:');
+  db = new Database(':memory:');
   db.exec('PRAGMA journal_mode = WAL');
   db.exec('PRAGMA foreign_keys = ON');
 }
